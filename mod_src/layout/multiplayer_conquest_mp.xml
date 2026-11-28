@@ -1,0 +1,7 @@
+																<!-- goh_coop: Conquest MP mode -->
+																<LargeFrameButton id="btn_conquest_mp">
+																	<Text key="goh_coop/multiplayer/conquest_mp"/>
+																	<Sound value="gui/ui_next_item" />
+																	<Resource value="/interface/skin/game/button/window/large"/>
+																	<Description key="goh_coop/multiplayer/conquest_mp_desc"/>
+																</LargeFrameButton>

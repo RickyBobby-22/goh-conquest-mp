@@ -1,0 +1,15 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: goh_coop\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgctxt "goh_coop/multiplayer/conquest_mp"
+msgid "Conquest MP"
+msgstr ""
+
+msgctxt "goh_coop/multiplayer/conquest_mp_desc"
+msgid "Co-op Conquest for up to 4 players, each commanding their own army"
+msgstr ""

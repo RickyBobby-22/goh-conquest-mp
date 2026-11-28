@@ -1,0 +1,155 @@
+				<!-- goh_coop: COMMANDERS tile (Conquest MP) -->
+				<DockPanel id="goh_commanders" placement="left" vgap="2">
+					<MinSize x="340"/>
+					<MaxSize x="340"/>
+					<Insets right="5"/>
+					<Children>
+						<FrameView resource="/interface/skin/game/frame/window" header="true" placement="center">
+							<HeaderContent>
+								<DockPanel>
+									<Children>
+										<FlowPanel valign="center" placement="left">
+											<Insets left="8"/>
+											<Children>
+												<StaticText id="goh_mode_title"><TextStyle value="e(shadow)f(anka)c(dcae65)s(18)"/></StaticText>
+											</Children>
+										</FlowPanel>
+										<FlowPanel valign="center" placement="right">
+											<Insets right="8"/>
+											<Children>
+												<StaticText id="goh_room_status"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+											</Children>
+										</FlowPanel>
+									</Children>
+								</DockPanel>
+							</HeaderContent>
+							<Content>
+								<DockPanel vgap="8">
+									<Insets left="10" top="10" right="12" bottom="10"/>
+									<Children>
+										<FlowPanel direction="vertical" gap="10" placement="top">
+											<Children>
+												<DockPanel>
+													<MinSize x="296" y="54"/>
+											<Children>
+												<AvatarView id="goh_cmd_1_army" mode="button" avatarSize="medium" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="10"/>
+													<Hint value="Show this army"/>
+												</AvatarView>
+												<StaticText id="goh_cmd_1_state" placement="right">
+													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
+												</StaticText>
+												<FlowPanel direction="vertical" valign="center" placement="center" gap="2">
+													<Children>
+														<StaticText id="goh_cmd_1_name"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(20)"/></StaticText>
+														<StaticText id="goh_cmd_1_info"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+													</Children>
+												</FlowPanel>
+											</Children>
+										</DockPanel>
+												<DockPanel>
+													<MinSize x="296" y="54"/>
+											<Children>
+												<AvatarView id="goh_cmd_2_army" mode="button" avatarSize="medium" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="10"/>
+													<Hint value="Show this army"/>
+												</AvatarView>
+												<StaticText id="goh_cmd_2_state" placement="right">
+													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
+												</StaticText>
+												<FlowPanel direction="vertical" valign="center" placement="center" gap="2">
+													<Children>
+														<StaticText id="goh_cmd_2_name"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(20)"/></StaticText>
+														<StaticText id="goh_cmd_2_info"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+													</Children>
+												</FlowPanel>
+											</Children>
+										</DockPanel>
+												<DockPanel>
+													<MinSize x="296" y="54"/>
+											<Children>
+												<AvatarView id="goh_cmd_3_army" mode="button" avatarSize="medium" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="10"/>
+													<Hint value="Show this army"/>
+												</AvatarView>
+												<StaticText id="goh_cmd_3_state" placement="right">
+													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
+												</StaticText>
+												<FlowPanel direction="vertical" valign="center" placement="center" gap="2">
+													<Children>
+														<StaticText id="goh_cmd_3_name"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(20)"/></StaticText>
+														<StaticText id="goh_cmd_3_info"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+													</Children>
+												</FlowPanel>
+											</Children>
+										</DockPanel>
+												<DockPanel>
+													<MinSize x="296" y="54"/>
+											<Children>
+												<AvatarView id="goh_cmd_4_army" mode="button" avatarSize="medium" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="10"/>
+													<Hint value="Show this army"/>
+												</AvatarView>
+												<StaticText id="goh_cmd_4_state" placement="right">
+													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
+												</StaticText>
+												<FlowPanel direction="vertical" valign="center" placement="center" gap="2">
+													<Children>
+														<StaticText id="goh_cmd_4_name"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(20)"/></StaticText>
+														<StaticText id="goh_cmd_4_info"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+													</Children>
+												</FlowPanel>
+											</Children>
+										</DockPanel>
+											</Children>
+										</FlowPanel>
+										<FlowPanel direction="vertical" gap="3" placement="bottom">
+											<Children>
+												<StaticText><TextStyle value="e(shadow)f(anka)c(dcae65)s(16)"/><Text value="ACTIVITY"/></StaticText>
+												<StaticText id="goh_feed_1"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(16)"/></StaticText>
+												<StaticText id="goh_feed_2"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+												<StaticText id="goh_feed_3"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+												<StaticText id="goh_feed_4"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
+											</Children>
+										</FlowPanel>
+									</Children>
+								</DockPanel>
+							</Content>
+						</FrameView>
+						<DockPanel placement="bottom">
+							<Insets left="4" right="4"/>
+							<Children>
+								<FlowPanel direction="horizontal" gap="4" placement="left">
+									<Children>
+										<FrameButton id="goh_ready">
+											<MinSize y="32"/>
+											<Insets left="8" right="8"/>
+											<Text value="READY"/>
+											<Sound value="gui/misc_gui_select" />
+											<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
+										</FrameButton>
+									</Children>
+								</FlowPanel>
+								<FlowPanel direction="horizontal" gap="4" placement="right">
+									<Children>
+										<FrameButton id="goh_invite">
+											<MinSize y="32"/>
+											<Insets left="8" right="8"/>
+											<Text value="INVITE"/>
+											<Sound value="gui/misc_gui_select" />
+											<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
+										</FrameButton>
+									</Children>
+								</FlowPanel>
+							</Children>
+						</DockPanel>
+					</Children>
+				</DockPanel>

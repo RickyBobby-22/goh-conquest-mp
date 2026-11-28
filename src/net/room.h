@@ -1,0 +1,64 @@
+#pragma once
+// Conquest MP planning room: roles, slots, protocol (docs/NETWORK.md). Logic thread only.
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace goh::room {
+
+constexpr int kProtocol = 1;
+constexpr int kSlots = 4;
+
+enum class Role { None, Host, Client };
+
+struct Member {
+  bool present = false;
+  uint64_t id = 0;
+  std::string name;
+  bool ready = false;
+};
+
+Role GetRole();
+const Member& Slot(int i);
+int MySlot();
+uint64_t HostId();
+std::string StatusLine();  // short human-readable state for the UI
+
+// ---- host ----
+// Starts hosting (or refreshes the base after a battle). saveBytes = the campaign file the prep
+// screen was opened from; the applied-action log restarts from it.
+void HostOpen(const std::string& campaignName, std::string saveBytes);
+void HostClose();
+// Every action the host applied (its own or a client's) goes out to all clients in order.
+void HostApplied(int actorSlot, const std::string& intentLine, int result, uint64_t checksum);
+void OpenInviteDialog();
+
+// ---- client ----
+void Join(uint64_t host);
+void Leave();
+void SendIntent(const std::string& intentLine);
+
+// ---- both ----
+void SetReady(bool ready);
+void Tick();  // pumps Steam messages + loopback, call every logic tick
+
+// In-process loopback: a fake client inside this game, for solo testing of the whole host->client
+// path (save transfer, applied stream). Its view of the room is logged.
+void StartLoopbackClient();
+// The opposite: this game joins a fake in-process host that serves saveBytes and echoes every
+// forwarded action back as APPLIED. Tests the whole client side solo.
+void StartFakeHost(const std::string& campaign, std::string saveBytes);
+// The fake host sends a new base (as the real host does when it returns from a battle).
+void FakeHostRebase(std::string saveBytes);
+
+// ---- game callbacks ----
+// Host: a client asked for an action. The game applies it and must call HostApplied itself.
+extern std::function<void(int slot, const std::string& intentLine)> applyRemoteIntent;
+// Client: the host's base save arrived (write the mirror campaign).
+extern std::function<void(const std::string& campaign, const std::string& saveBytes)> onBase;
+// Client: an applied action (seq is consecutive from 1 for the current base).
+extern std::function<void(uint64_t seq, int slot, const std::string& intentLine, int result, uint64_t checksum)> onApplied;
+// Both: a line for the activity feed.
+extern std::function<void(const std::string& line)> feed;
+
+}  // namespace goh::room

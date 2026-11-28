@@ -1,0 +1,5 @@
+{mod
+	{name "Conquest MP (goh_coop)"}
+	{desc "Co-op Conquest for up to 4 players: MULTIPLAYER > CONQUEST MP. This is the UI part; it needs goh_coop.asi in the game's binaries/x64/mss folder."}
+	{minGameVersion "1.069"}
+}

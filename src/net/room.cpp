@@ -1,0 +1,542 @@
+#include "net/room.h"
+
+#include <windows.h>
+
+#include <deque>
+#include <vector>
+
+#include "log.h"
+#include "net/steam.h"
+#include "version_guard.h"
+
+namespace goh::room {
+
+std::function<void(int, const std::string&)> applyRemoteIntent;
+std::function<void(const std::string&, const std::string&)> onBase;
+std::function<void(uint64_t, int, const std::string&, int, uint64_t)> onApplied;
+std::function<void(const std::string&)> feed;
+
+namespace {
+
+constexpr char kSep = '\x1f';
+constexpr size_t kChunk = 200 * 1024;
+constexpr uint64_t kLoopbackId = 1;  // fake peer id for the in-process loopback client
+constexpr uint64_t kFakeHostId = 2;  // fake in-process host for solo testing of the client side
+
+struct Applied {
+  uint64_t seq = 0;
+  int slot = 0;
+  std::string line;
+  int result = 0;
+  uint64_t checksum = 0;
+};
+
+struct State {
+  Role role = Role::None;
+  Member slots[kSlots];
+  int mySlot = -1;
+  uint64_t host = 0;
+  // host
+  std::string campaign;
+  std::string base;  // save bytes
+  uint64_t baseHash = 0;
+  std::vector<Applied> log;
+  // client
+  std::string rxBase;
+  size_t rxBaseSize = 0;
+  uint64_t rxBaseHash = 0;
+  uint64_t lastSeq = 0;
+  bool joining = false;
+  // heartbeat (GetTickCount64): host = last message from each member, client = from the host
+  uint64_t heard[kSlots] = {};
+  uint64_t hostHeard = 0;
+} s;
+
+constexpr uint64_t kPingMs = 5000, kTimeoutMs = 45000, kStallMs = 5000;
+uint64_t g_lastTickMs = 0, g_lastPingMs = 0;
+
+// Loopback: a second State acting as client, messages delivered through queues.
+State lb;
+bool lbActive = false;
+std::deque<std::string> toLoopback, fromLoopback;
+
+// Fake host: answers this game's client messages from inside the process.
+struct FakeHost {
+  bool active = false;
+  std::string campaign, base;
+  uint64_t seq = 0;
+  bool clientReady = false;
+} fh;
+std::deque<std::string> toFakeHost;
+
+uint64_t Fnv(const std::string& b) {
+  uint64_t h = 1469598103934665603ull;
+  for (unsigned char c : b) h = (h ^ c) * 1099511628211ull;
+  return h;
+}
+
+std::string Msg(const char* type, std::initializer_list<std::string> fields, const std::string& payload = {}) {
+  std::string m = "GOHC1 ";
+  m += type;
+  bool first = true;
+  for (const std::string& f : fields) {
+    m += first ? ' ' : kSep;
+    m += f;
+    first = false;
+  }
+  if (!payload.empty()) {
+    m += '\n';
+    m += payload;
+  }
+  return m;
+}
+
+struct Parsed {
+  std::string type;
+  std::vector<std::string> f;
+  std::string payload;
+};
+
+bool Parse(const std::string& m, Parsed& p) {
+  if (m.rfind("GOHC1 ", 0) != 0) return false;
+  size_t nl = m.find('\n');
+  std::string head = m.substr(6, nl == std::string::npos ? std::string::npos : nl - 6);
+  if (nl != std::string::npos) p.payload = m.substr(nl + 1);
+  size_t sp = head.find(' ');
+  p.type = head.substr(0, sp);
+  if (sp != std::string::npos) {
+    std::string rest = head.substr(sp + 1), cur;
+    for (char c : rest) {
+      if (c == kSep) { p.f.push_back(cur); cur.clear(); } else cur += c;
+    }
+    p.f.push_back(cur);
+  }
+  return true;
+}
+
+std::string F(const Parsed& p, size_t i) { return i < p.f.size() ? p.f[i] : std::string(); }
+long long N(const Parsed& p, size_t i) { return std::strtoll(F(p, i).c_str(), nullptr, 10); }
+unsigned long long U(const Parsed& p, size_t i) { return std::strtoull(F(p, i).c_str(), nullptr, 10); }
+
+// ---- sending ----
+void SendTo(uint64_t peer, const std::string& m) {
+  if (peer == kLoopbackId) toLoopback.push_back(m);
+  else steam::Send(peer, m);
+}
+
+void ClientSend(const std::string& m) {
+  if (s.host == kFakeHostId) toFakeHost.push_back(m);
+  else steam::Send(s.host, m);
+}
+
+void ToHost(State& st, const std::string& m) {
+  if (&st == &lb) fromLoopback.push_back(m);
+  else ClientSend(m);
+}
+
+std::string RosterMsg() {
+  std::string fields;
+  std::vector<std::string> f;
+  for (int i = 0; i < kSlots; ++i) {
+    const Member& m = s.slots[i];
+    f.push_back(m.present ? std::to_string(m.id) : "0");
+    f.push_back(m.name);
+    f.push_back(m.ready ? "1" : "0");
+  }
+  std::string out = "GOHC1 ROSTER";
+  for (size_t i = 0; i < f.size(); ++i) {
+    out += i ? kSep : ' ';
+    out += f[i];
+  }
+  return out;
+}
+
+void BroadcastToClients(const std::string& m) {
+  for (int i = 0; i < kSlots; ++i)
+    if (s.slots[i].present && i != s.mySlot) SendTo(s.slots[i].id, m);
+}
+
+void UpdatePresence() {
+  if (s.role != Role::Host) return;
+  int n = 0;
+  for (const Member& m : s.slots) n += m.present;
+  std::string connect = "+goh_coop_join " + std::to_string(steam::MySteamId());
+  steam::SetRichPresence("connect", connect.c_str());
+  std::string status = "Conquest MP - planning (" + std::to_string(n) + "/4)";
+  steam::SetRichPresence("status", status.c_str());
+  std::string tag = "host;v=" + std::to_string(kProtocol) + ";build=" + version::kTargetBuild + ";players=" + std::to_string(n);
+  steam::SetRichPresence("goh_coop", tag.c_str());
+}
+
+void SendBaseAndLog(uint64_t peer) {
+  const size_t count = (s.base.size() + kChunk - 1) / kChunk;
+  for (size_t i = 0; i < count; ++i)
+    SendTo(peer, Msg("SAVE", {std::to_string(i), std::to_string(count)}, s.base.substr(i * kChunk, kChunk)));
+  for (const Applied& a : s.log)
+    SendTo(peer, Msg("APPLIED", {std::to_string(a.seq), std::to_string(a.slot), a.line, std::to_string(a.result),
+                                 std::to_string(a.checksum)}));
+}
+
+// ---- host: incoming ----
+void HostHandle(uint64_t from, const Parsed& p) {
+  int slot = -1;
+  for (int i = 0; i < kSlots; ++i)
+    if (s.slots[i].present && s.slots[i].id == from) slot = i;
+
+  if (p.type == "HELLO") {
+    if (N(p, 0) != kProtocol || F(p, 1) != version::kTargetBuild) {
+      SendTo(from, Msg("REJECT", {"version mismatch: host has protocol " + std::to_string(kProtocol) + ", game " +
+                                  version::kTargetBuild}));
+      return;
+    }
+    if (slot < 0)
+      for (int i = 0; i < kSlots && slot < 0; ++i)
+        if (!s.slots[i].present) slot = i;
+    if (slot < 0) {
+      SendTo(from, Msg("REJECT", {"room is full"}));
+      return;
+    }
+    Member& m = s.slots[slot];
+    m.present = true;
+    m.id = from;
+    m.name = F(p, 3).empty() ? steam::FriendName(from) : F(p, 3);
+    m.ready = false;
+    s.heard[slot] = GetTickCount64();
+    log::Writef("room: %s (%llu) joined as slot %d", m.name.c_str(), (unsigned long long)from, slot);
+    SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
+                                 std::to_string(s.baseHash), std::to_string(s.log.size())}));
+    SendBaseAndLog(from);
+    BroadcastToClients(RosterMsg());
+    UpdatePresence();
+    if (feed) feed(m.name + " joined the room");
+    return;
+  }
+  if (slot < 0) return;  // not a member
+  Member& m = s.slots[slot];
+  if (p.type == "READY") {
+    m.ready = N(p, 0) != 0;
+    BroadcastToClients(RosterMsg());
+    if (feed) feed(m.name + (m.ready ? " is ready" : " is no longer ready"));
+  } else if (p.type == "INTENT") {
+    if (applyRemoteIntent) applyRemoteIntent(slot, F(p, 0));
+  } else if (p.type == "RESYNC") {
+    log::Writef("room: %s asked for a resync", m.name.c_str());
+    SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
+                                 std::to_string(s.baseHash), std::to_string(s.log.size())}));
+    SendBaseAndLog(from);
+  } else if (p.type == "BYE") {
+    log::Writef("room: %s left", m.name.c_str());
+    if (feed) feed(m.name + " left the room");
+    m = Member{};
+    if (from != kLoopbackId) steam::Close(from);
+    BroadcastToClients(RosterMsg());
+    UpdatePresence();
+  }
+}
+
+// ---- client: incoming (st = s for the real client, lb for the loopback one) ----
+void ClientHandle(State& st, const Parsed& p) {
+  const bool real = &st == &s;
+  const char* who = real ? "room" : "loopback";
+  if (p.type == "REJECT") {
+    log::Writef("%s: rejected: %s", who, F(p, 0).c_str());
+    if (real && feed) feed("Could not join: " + F(p, 0));
+    st = State{};
+  } else if (p.type == "WELCOME") {
+    st.role = Role::Client;
+    st.joining = false;
+    st.mySlot = static_cast<int>(N(p, 0));
+    st.campaign = F(p, 1);
+    st.rxBaseSize = static_cast<size_t>(U(p, 2));
+    st.rxBaseHash = U(p, 3);
+    st.rxBase.clear();
+    st.lastSeq = 0;
+    st.hostHeard = GetTickCount64();
+    log::Writef("%s: welcome, slot %d, campaign '%s', save %zu bytes", who, st.mySlot, st.campaign.c_str(), st.rxBaseSize);
+  } else if (p.type == "SAVE") {
+    st.rxBase += p.payload;
+    if (st.rxBase.size() >= st.rxBaseSize) {
+      const bool ok = Fnv(st.rxBase) == st.rxBaseHash && st.rxBase.size() == st.rxBaseSize;
+      log::Writef("%s: save received (%zu bytes, hash %s)", who, st.rxBase.size(), ok ? "ok" : "MISMATCH");
+      if (ok && real && onBase) onBase(st.campaign, st.rxBase);
+    }
+  } else if (p.type == "APPLIED") {
+    const uint64_t seq = U(p, 0);
+    if (seq != st.lastSeq + 1) {
+      log::Writef("%s: applied seq %llu out of order (expected %llu), resync", who, (unsigned long long)seq,
+                  (unsigned long long)(st.lastSeq + 1));
+      ToHost(st, Msg("RESYNC", {std::to_string(st.lastSeq)}));
+      return;
+    }
+    st.lastSeq = seq;
+    if (real && onApplied)
+      onApplied(seq, static_cast<int>(N(p, 1)), F(p, 2), static_cast<int>(N(p, 3)), U(p, 4));
+    else if (!real)
+      log::Writef("loopback: applied #%llu from slot %lld: %s", (unsigned long long)seq, N(p, 1), F(p, 2).c_str());
+  } else if (p.type == "ROSTER") {
+    for (int i = 0; i < kSlots; ++i) {
+      Member& m = st.slots[i];
+      m.id = std::strtoull(F(p, i * 3).c_str(), nullptr, 10);
+      m.present = m.id != 0;
+      m.name = F(p, i * 3 + 1);
+      m.ready = F(p, i * 3 + 2) == "1";
+    }
+    if (!real) {
+      std::string r;
+      for (int i = 0; i < kSlots; ++i) r += st.slots[i].present ? st.slots[i].name + (st.slots[i].ready ? "*" : "") + " " : "- ";
+      log::Writef("loopback: roster %s", r.c_str());
+    }
+  } else if (p.type == "BYE") {
+    log::Writef("%s: host closed the room", who);
+    if (real && feed) feed("The host closed the room");
+    st = State{};
+  }
+}
+
+}  // namespace
+
+Role GetRole() { return s.role; }
+const Member& Slot(int i) {
+  static Member none;
+  return (i >= 0 && i < kSlots) ? s.slots[i] : none;
+}
+int MySlot() { return s.mySlot; }
+uint64_t HostId() { return s.host; }
+
+std::string StatusLine() {
+  int n = 0, r = 0;
+  for (const Member& m : s.slots) {
+    n += m.present;
+    r += m.present && m.ready;
+  }
+  switch (s.role) {
+    case Role::Host: return n <= 1 ? "Hosting" : std::to_string(r) + "/" + std::to_string(n) + " ready";
+    case Role::Client: return std::to_string(r) + "/" + std::to_string(n) + " ready";
+    default: return s.joining ? "Joining..." : "Not connected";
+  }
+}
+
+void HostOpen(const std::string& campaignName, std::string saveBytes) {
+  const bool fresh = s.role != Role::Host;
+  if (fresh) {
+    s = State{};
+    s.role = Role::Host;
+    s.mySlot = 0;
+    s.host = steam::MySteamId();
+    s.slots[0].present = true;
+    s.slots[0].id = s.host;
+    s.slots[0].name = steam::MyName();
+  }
+  s.campaign = campaignName;
+  s.base = std::move(saveBytes);
+  s.baseHash = Fnv(s.base);
+  s.log.clear();
+  log::Writef("room: %s hosting '%s' (base %zu bytes)", fresh ? "started" : "refreshed", campaignName.c_str(), s.base.size());
+  UpdatePresence();
+  // Existing clients get the new base (e.g. after a battle).
+  if (!fresh)
+    for (int i = 1; i < kSlots; ++i)
+      if (s.slots[i].present) {
+        SendTo(s.slots[i].id, Msg("WELCOME", {std::to_string(i), s.campaign, std::to_string(s.base.size()),
+                                              std::to_string(s.baseHash), "0"}));
+        SendBaseAndLog(s.slots[i].id);
+      }
+}
+
+void HostClose() {
+  if (s.role != Role::Host) return;
+  BroadcastToClients(Msg("BYE", {"host closed the room"}));
+  steam::ClearRichPresence();
+  log::Write("room: closed");
+  s = State{};
+  lbActive = false;
+}
+
+void HostApplied(int actorSlot, const std::string& intentLine, int result, uint64_t checksum) {
+  if (s.role != Role::Host) return;
+  Applied a;
+  a.seq = s.log.size() + 1;
+  a.slot = actorSlot;
+  a.line = intentLine;
+  a.result = result;
+  a.checksum = checksum;
+  s.log.push_back(a);
+  BroadcastToClients(Msg("APPLIED", {std::to_string(a.seq), std::to_string(a.slot), a.line, std::to_string(a.result),
+                                     std::to_string(a.checksum)}));
+}
+
+void OpenInviteDialog() {
+  if (s.role == Role::Host) steam::OpenInviteDialog("+goh_coop_join " + std::to_string(steam::MySteamId()));
+}
+
+void Join(uint64_t host) {
+  if (s.role == Role::Host) HostClose();
+  s = State{};
+  s.host = host;
+  s.joining = true;
+  log::Writef("room: joining host %llu", (unsigned long long)host);
+  ClientSend(Msg("HELLO", {std::to_string(kProtocol), version::kTargetBuild, "0.8", steam::MyName()}));
+}
+
+void Leave() {
+  if (s.role == Role::Client) ClientSend(Msg("BYE", {"left"}));
+  fh.active = false;
+  s = State{};
+}
+
+void SendIntent(const std::string& intentLine) {
+  if (s.role == Role::Client) ClientSend(Msg("INTENT", {intentLine}));
+}
+
+void SetReady(bool ready) {
+  if (s.role == Role::Client) {
+    ClientSend(Msg("READY", {ready ? "1" : "0"}));
+  } else if (s.role == Role::Host && s.mySlot >= 0) {
+    s.slots[s.mySlot].ready = ready;
+    BroadcastToClients(RosterMsg());
+  }
+}
+
+void StartLoopbackClient() {
+  if (s.role != Role::Host) {
+    log::Write("loopback: not hosting");
+    return;
+  }
+  lb = State{};
+  lb.host = s.host;
+  lb.joining = true;
+  lbActive = true;
+  fromLoopback.push_back(Msg("HELLO", {std::to_string(kProtocol), version::kTargetBuild, "0.8", "LOOPBACK"}));
+  log::Write("loopback: fake client says HELLO");
+}
+
+namespace {
+void DeliverToClient(const std::string& m) {
+  Parsed p;
+  if (Parse(m, p) && s.host == kFakeHostId) ClientHandle(s, p);
+}
+
+std::string FakeRoster() {
+  std::string me = std::to_string(steam::MySteamId());
+  std::vector<std::string> f = {std::to_string(kFakeHostId), "FAKEHOST", "0", me, steam::MyName(), fh.clientReady ? "1" : "0",
+                                "0", "", "0", "0", "", "0"};
+  std::string out = "GOHC1 ROSTER";
+  for (size_t i = 0; i < f.size(); ++i) {
+    out += i ? kSep : ' ';
+    out += f[i];
+  }
+  return out;
+}
+
+void FakeSendBase() {
+  fh.seq = 0;
+  DeliverToClient(Msg("WELCOME", {"1", fh.campaign, std::to_string(fh.base.size()), std::to_string(Fnv(fh.base)), "0"}));
+  const size_t count = (fh.base.size() + kChunk - 1) / kChunk;
+  for (size_t i = 0; i < count; ++i)
+    DeliverToClient(Msg("SAVE", {std::to_string(i), std::to_string(count)}, fh.base.substr(i * kChunk, kChunk)));
+  DeliverToClient(FakeRoster());
+}
+
+// The fake host: WELCOME + SAVE + ROSTER on HELLO, echoes INTENT as APPLIED (checksum 0 = unchecked).
+void FakeHostHandle(const std::string& m) {
+  Parsed p;
+  if (!fh.active || !Parse(m, p)) return;
+  if (p.type == "HELLO") {
+    FakeSendBase();
+  } else if (p.type == "INTENT") {
+    ++fh.seq;
+    log::Writef("fakehost: echoing intent #%llu: %s", (unsigned long long)fh.seq, F(p, 0).c_str());
+    DeliverToClient(Msg("APPLIED", {std::to_string(fh.seq), "1", F(p, 0), "1", "0"}));
+  } else if (p.type == "READY") {
+    fh.clientReady = N(p, 0) != 0;
+    DeliverToClient(FakeRoster());
+  } else if (p.type == "BYE") {
+    fh.active = false;
+  }
+}
+}  // namespace
+
+void StartFakeHost(const std::string& campaign, std::string saveBytes) {
+  if (s.role == Role::Host) HostClose();
+  s = State{};
+  s.host = kFakeHostId;
+  s.joining = true;
+  fh = FakeHost{};
+  fh.active = true;
+  fh.campaign = campaign;
+  fh.base = std::move(saveBytes);
+  log::Writef("fakehost: started with '%s' (%zu bytes)", campaign.c_str(), fh.base.size());
+  ClientSend(Msg("HELLO", {std::to_string(kProtocol), version::kTargetBuild, "0.8", steam::MyName()}));
+}
+
+void FakeHostRebase(std::string saveBytes) {
+  if (!fh.active) return;
+  fh.base = std::move(saveBytes);
+  log::Writef("fakehost: new base (%zu bytes)", fh.base.size());
+  FakeSendBase();
+}
+
+void Tick() {
+  while (!toFakeHost.empty()) {
+    std::string m = std::move(toFakeHost.front());
+    toFakeHost.pop_front();
+    FakeHostHandle(m);
+  }
+  // Heartbeat. Map loads can block the logic thread for a long time: after such a stall, give
+  // everyone a fresh timeout instead of dropping them.
+  const uint64_t now = GetTickCount64();
+  if (g_lastTickMs && now - g_lastTickMs > kStallMs) {
+    for (uint64_t& h : s.heard) h = h ? now : 0;
+    if (s.hostHeard) s.hostHeard = now;
+  }
+  g_lastTickMs = now;
+  if (now - g_lastPingMs > kPingMs) {
+    g_lastPingMs = now;
+    if (s.role == Role::Host) BroadcastToClients(Msg("PING", {}));
+    else if (s.role == Role::Client && s.host != kFakeHostId) ClientSend(Msg("PING", {}));
+  }
+  if (s.role == Role::Host) {
+    for (int i = 0; i < kSlots; ++i) {
+      Member& m = s.slots[i];
+      if (i == s.mySlot || !m.present || m.id == kLoopbackId || !s.heard[i] || now - s.heard[i] < kTimeoutMs) continue;
+      log::Writef("room: %s timed out", m.name.c_str());
+      if (feed) feed(m.name + " lost connection");
+      steam::Close(m.id);
+      m = Member{};
+      s.heard[i] = 0;
+      BroadcastToClients(RosterMsg());
+      UpdatePresence();
+    }
+  } else if (s.role == Role::Client && s.host != kFakeHostId && s.hostHeard && now - s.hostHeard > kTimeoutMs) {
+    log::Write("room: host timed out");
+    if (feed) feed("Lost connection to the host");
+    steam::Close(s.host);
+    s = State{};
+  }
+  // Steam messages
+  for (steam::Message& m : steam::Receive()) {
+    Parsed p;
+    if (!Parse(m.bytes, p)) continue;
+    if (s.role == Role::Host) {
+      for (int i = 0; i < kSlots; ++i)
+        if (s.slots[i].present && s.slots[i].id == m.from) s.heard[i] = now;
+    } else if (m.from == s.host) {
+      s.hostHeard = now;
+    }
+    if (s.role == Role::Host) HostHandle(m.from, p);
+    else if (m.from == s.host && (s.role == Role::Client || s.joining)) ClientHandle(s, p);
+  }
+  // Loopback in both directions
+  while (!fromLoopback.empty()) {
+    Parsed p;
+    if (Parse(fromLoopback.front(), p) && s.role == Role::Host) HostHandle(kLoopbackId, p);
+    fromLoopback.pop_front();
+  }
+  while (!toLoopback.empty()) {
+    Parsed p;
+    if (lbActive && Parse(toLoopback.front(), p)) ClientHandle(lb, p);
+    toLoopback.pop_front();
+  }
+}
+
+}  // namespace goh::room

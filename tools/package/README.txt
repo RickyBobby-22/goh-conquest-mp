@@ -1,0 +1,50 @@
+CONQUEST MP (goh_coop) - co-op Conquest for Call to Arms - Gates of Hell: Ostfront
+==================================================================================
+
+Plan Conquest together: up to 4 players share one campaign (resources, research,
+reserve), and each player commands their own army (army I = host, II..IV = friends).
+
+Works ONLY with game version 1.0.6.9. On any other version the mod switches itself
+off (you get a one-time notice) and the game runs normally.
+
+INSTALL (everyone in the group)
+-------------------------------
+1. Close the game.
+2. Extract this whole zip anywhere (keep goh_coop_setup.exe next to the payload folder).
+3. Run goh_coop_setup.exe and click OK.
+   It finds the game through Steam (or asks for the folder), installs the mod and switches
+   it on. Run it again later to update, repair or uninstall.
+
+HOST
+----
+MULTIPLAYER > CONQUEST MP > Continue / Create / Load a campaign.
+The COMMANDERS panel on the left shows who is in. Press INVITE to invite friends through
+Steam (or they right-click you in the Steam friends list > Join Game).
+When everyone is READY, pick the battle and press START with a co-op battle: everyone gets
+an invite to the battle lobby, and each player receives their own army when it starts.
+
+FRIENDS
+-------
+Accept the host's invite (or Join Game on the host in the Steam friends list). Steam starts
+the game if needed. You land on the host's prep screen ("goh_coop mirror" campaign).
+Everything you do (recruit, stage, resupply, research...) is done by the host's game and
+shows up for everyone. Press READY when your army is set. After each battle your game
+loads the host's updated campaign by itself.
+
+ARMIES AND CP
+-------------
+Every army starts at 60 CP. Each "+20 CP per army" research (the Call-in Stage nodes)
+raises every army's cap by 20, up to 140. Dismissing units and researching ask for
+confirmation, because resources are shared.
+
+YOUR FILES
+----------
+Your own campaigns are never touched: the host's campaign is kept as "goh_coop mirror"
+in your campaign list. The installer keeps a backup of your game options next to them
+(options.set.goh_coop_backup) the first time it switches the mod on.
+
+TROUBLE?
+--------
+Send these files to the host:
+  Documents\my games\gates of hell\goh_coop\goh_coop.log
+  Documents\my games\gates of hell\log\game.log

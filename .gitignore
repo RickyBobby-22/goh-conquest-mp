@@ -1,0 +1,9 @@
+build/
+dist/
+out/
+.vs/
+*.user
+*.asi
+*.dll
+*.pdb
+*.sav
