@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -22,6 +23,7 @@
 #include "net/room.h"
 #include "net/steam.h"
 #include "log.h"
+#include "overlay.h"
 
 namespace goh::game {
 namespace {
@@ -147,6 +149,7 @@ using ResupplyOneFn = uint64_t(__fastcall*)(const int* id, uintptr_t wallet);
 using ResupplyAllFn = uint64_t(__fastcall*)(uintptr_t wallet);
 using UnstageAllFn = uint64_t(__fastcall*)(uintptr_t squads, int stage);
 using ResearchNodeFn = void(__fastcall*)(uintptr_t researchView, uintptr_t node);
+using SetNextMapFn = void(__fastcall*)(uintptr_t view, uintptr_t point);  // FUN_140112b30: Operation Map pick
 using DefKeyCtorFn = void(__fastcall*)(void* key, const std::string* name);
 using DefKeyDtorFn = void(__fastcall*)(void* key);
 using DefLookupFn = uintptr_t(__fastcall*)(void* key);
@@ -200,6 +203,7 @@ struct Resolved {
   FireEventFn fireEvent = nullptr;  // FUN_140ac2970 (1.0.6.9): notify a widget's subscribers of an event
   uintptr_t viewEvent = 0;          // FUN_14010b1d0 (1.0.6.7): view event handler, switch on event+8
   uintptr_t buyAndStage = 0, sell = 0, resupplyOne = 0, resupplyAll = 0, unstageAll = 0, researchNode = 0;
+  uintptr_t setNextMap = 0;  // FUN_140112b30 (1.0.6.9): view+0x400 = point name, preview picture, view event 0x12
   DefKeyCtorFn defKeyCtor = nullptr;  // FUN_140556400 (1.0.6.7)
   DefKeyDtorFn defKeyDtor = nullptr;  // ctor + 0xe0
   DefLookupFn defLookup = nullptr;    // FUN_140d340d0: unit definition by name (squads loader)
@@ -256,10 +260,13 @@ ResupplyAllFn g_origResupplyAll = nullptr;
 GetStageCPFn g_origGetStageCP = nullptr;
 using TreeInitFn = void(__fastcall*)(uintptr_t tree);
 TreeInitFn g_origTreeInit = nullptr;  // eGUI_CampaignResearchTree vt[19] (FUN_1400e06d0): builds the icons
+using TreeDtorFn = uintptr_t(__fastcall*)(uintptr_t self, uint32_t flags);
+TreeDtorFn g_origTreeDtor = nullptr;  // vt[0]: the tree is destroyed when the research screen closes
 uintptr_t g_researchTree = 0;         // the research tree widget (icons map at +0x1d8)
 StageResearchedFn g_origStageResearched = nullptr;
 UnstageAllFn g_origUnstageAll = nullptr;
 ResearchNodeFn g_origResearchNode = nullptr;
+SetNextMapFn g_origSetNextMap = nullptr;
 MpBindFn g_origMpBind = nullptr;
 MpEventFn g_origMpEvent = nullptr;
 PageVoidFn g_origSpShow = nullptr;
@@ -632,6 +639,7 @@ struct CoopUi {
   uintptr_t tabPics[4] = {};     // its spare ePictureDialog (+0x158): the player's Steam avatar
   uintptr_t rowPics[4] = {};     // goh_cmd_N_pic: Steam avatar on each COMMANDERS row
   int rowPicTries[4] = {};
+  uintptr_t rings[4] = {};       // goh_cmd_N_ring: eProgressBar behind the picture, the player's color
   uint64_t tabAvatarId[4] = {};  // SteamID currently shown
   int tabAvatarTries[4] = {};    // re-applies left (the image arrives asynchronously)
   uintptr_t invite = 0;          // INVITE (host only)
@@ -740,6 +748,9 @@ void CoopUiBind(uintptr_t page, uintptr_t view) {
     std::snprintf(id, sizeof(id), "goh_cmd_%d_pic", i + 1);
     if (uintptr_t pic = FindChild(view, id); pic && mem::ClassNameOf(pic).find("ePictureDialog") != std::string::npos)
       g_cui.rowPics[i] = pic;
+    std::snprintf(id, sizeof(id), "goh_cmd_%d_ring", i + 1);
+    if (uintptr_t ring = FindChild(view, id); ring && mem::ClassNameOf(ring).find("eProgressBar") != std::string::npos)
+      g_cui.rings[i] = ring;
     std::snprintf(id, sizeof(id), "goh_cmd_%d_name", i + 1);
     g_cui.name[i] = BindText(view, id);
     std::snprintf(id, sizeof(id), "goh_cmd_%d_info", i + 1);
@@ -895,6 +906,145 @@ void SetRowAvatar(int i, uint64_t id) {
   }
 }
 
+uintptr_t CurrentView();
+
+// Player colors are tied to the Steam account (same color every session, like a locator bar):
+// palette index = hash of the SteamID. In a room, a later slot that collides with an earlier one
+// takes the next free color, so the 4 players always differ.
+constexpr unsigned kPalette[12] = {0x4FA3FF, 0xFF6B5A, 0x6BD46B, 0xFFD24D, 0xC77DFF, 0xFF9F43,
+                                   0x3ED9D9, 0xFF7EB6, 0xA3E048, 0xB0B7C3, 0x8C7CFF, 0xE8C39E};
+
+unsigned PlayerRgb(int slot) {
+  int used[4] = {-1, -1, -1, -1};
+  for (int i = 0; i <= slot && i < 4; ++i) {
+    uint64_t id = g_room[i].present ? g_room[i].steamId : 0;
+    if (!id) id = 0x9E3779B97F4A7C15ull * (i + 1);  // open slot: a fixed color per slot
+    uint64_t h = id * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29;
+    int c = static_cast<int>(h % 12);
+    for (int tries = 0; tries < 12; ++tries) {
+      bool taken = false;
+      for (int j = 0; j < i; ++j) taken = taken || used[j] == c;
+      if (!taken) break;
+      c = (c + 1) % 12;
+    }
+    used[i] = c;
+  }
+  return kPalette[used[slot & 3] < 0 ? 0 : used[slot & 3]];
+}
+
+std::string ColorTag(int slot) {
+  char b[16];
+  std::snprintf(b, sizeof(b), "<c(%06x)>", PlayerRgb(slot));
+  return b;
+}
+
+// Which Conquest screen this game shows (presence).
+std::string LocalScreen() {
+  if (g_lastGame) return "BATTLE";
+  if (!CurrentView()) return "MENU";
+  const uintptr_t t = g_researchTree;
+  if (t && (ReadOr<uint32_t>(t + 0x48, 0) & 2) && mem::ClassNameOf(t).find("eGUI_CampaignResearchTree") != std::string::npos)
+    return "RESEARCH";  // bit 1 at +0x48 = visible (FUN_1400ed4f0)
+  return "PREP";
+}
+
+// The unit selected in the recruit list (presence "focus").
+std::string LocalFocus() {
+  const uintptr_t view = CurrentView();
+  const uintptr_t portrait = view ? ReadOr<uintptr_t>(view + off::kViewSelectedPortrait, 0) : 0;
+  if (!portrait || mem::ClassNameOf(portrait).find("ReinforcementsPortrait") == std::string::npos) return {};
+  const uintptr_t def = ReadOr<uintptr_t>(portrait + off::kPortraitDef, 0);
+  std::string name;
+  return (def && mem::ReadStdString(def + off::kDefName, name, 96)) ? name : std::string();
+}
+
+// Sends this game's presence and turns the others' into cursors on the same screen.
+void PresenceTick() {
+  static bool hadCursors = false;
+  if (room::GetRole() == room::Role::None) {
+    if (hadCursors) overlay::SetRemoteCursors(nullptr, 0);
+    hadCursors = false;
+    return;
+  }
+  float x = -1, y = -1;
+  const bool inside = overlay::LocalCursor(x, y);
+  const std::string screen = LocalScreen();
+  room::SetMyPresence(screen, inside ? x : -1.f, inside ? y : -1.f, LocalFocus());
+  if ((g_logicTicks.load() % 3) != 0) return;
+  overlay::RemoteCursor list[4];
+  int n = 0;
+  const int me = room::MySlot();
+  const uint64_t now = GetTickCount64();
+  if (screen == "PREP" || screen == "RESEARCH") {
+    for (int i = 0; i < 4; ++i) {
+      const room::Presence& pr = room::PresenceOf(i);
+      if (i == me || !room::Slot(i).present || !pr.at || now - pr.at > 5000) continue;
+      if (pr.screen != screen || pr.x < 0 || pr.y < 0) continue;
+      overlay::RemoteCursor& c = list[n++];
+      c.x = pr.x;
+      c.y = pr.y;
+      c.rgb = PlayerRgb(i);
+      std::snprintf(c.name, sizeof(c.name), "%s", Clip(Upper(room::Slot(i).name), 16).c_str());
+    }
+  }
+  overlay::SetRemoteCursors(list, n);
+  hadCursors = n > 0;
+}
+
+// Conquest MP battles must be Cooperative: Singleplayer starts the battle without a lobby, so
+// nobody can join. The mode is a byte on the page (+0x4e8: 0 single, 1 coop); the page's own
+// refresh (vt[5], FUN_140185290) redraws btn_coop (+0x468) from it. The button is then disabled
+// (bit 2 at +0x48 + vt+0x30, as the game does for btn_save) so it can't be flipped back.
+void ForceCoopMode(uintptr_t page) {
+  if (!page || mem::ClassNameOf(page).find("eGUI_PageDynamicCampaign") == std::string::npos) return;
+  using VoidFn = void(__fastcall*)(uintptr_t);
+  uint8_t* coop = reinterpret_cast<uint8_t*>(page + 0x4e8);
+  if (*coop == 0) {
+    *coop = 1;
+    if (auto fn = reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(page, 0) + 5 * 8, 0))) fn(page);
+    log::Write("ui: battle mode set to Cooperative (Conquest MP)");
+  }
+  uintptr_t btn = ReadOr<uintptr_t>(page + 0x468, 0);
+  if (btn && (ReadOr<uint32_t>(btn + 0x48, 0) & 4)) {
+    *reinterpret_cast<uint32_t*>(btn + 0x48) &= ~4u;
+    if (auto fn = reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(btn, 0) + 0x30, 0))) fn(btn);
+  }
+}
+
+// Host START (+0x498) stays disabled until every friend in the room is READY. START appears once a
+// battle is picked on the Operation Map (SELECT CAMPAIGN, +0x488, which stays free for everyone). Only our own disable is ever undone, so the game's own
+// reasons for a disabled button still apply.
+void GateStartButton(uintptr_t page) {
+  static bool weDisabled[1] = {false};
+  if (!page || mem::ClassNameOf(page).find("eGUI_PageDynamicCampaign") == std::string::npos) return;
+  int friends = 0, ready = 0;
+  for (int i = 1; i < 4; ++i)
+    if (g_room[i].present) { ++friends; ready += g_room[i].ready ? 1 : 0; }
+  const bool allow = friends == 0 || ready == friends;
+  using VoidFn = void(__fastcall*)(uintptr_t);
+  const int offs[1] = {0x498};
+  for (int k = 0; k < 1; ++k) {
+    uintptr_t btn = ReadOr<uintptr_t>(page + offs[k], 0);
+    if (!btn) continue;
+    const bool enabled = (ReadOr<uint32_t>(btn + 0x48, 0) & 4) != 0;
+    auto apply = [&](bool on) {
+      uint32_t* flags = reinterpret_cast<uint32_t*>(btn + 0x48);
+      *flags = on ? (*flags | 4u) : (*flags & ~4u);
+      if (auto fn = reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(btn, 0) + 0x30, 0))) fn(btn);
+    };
+    if (!allow && enabled) {
+      apply(false);
+      if (!weDisabled[k]) log::Writef("ui: %s waits for everyone to be ready (%d/%d)", "START", ready, friends);
+      weDisabled[k] = true;
+    } else if (allow && weDisabled[k]) {
+      if (!enabled) apply(true);
+      weDisabled[k] = false;
+      log::Writef("ui: %s enabled (everyone ready)", "START");
+    }
+  }
+}
+
 void CoopUiRefresh() {
   Snapshot s;
   s.squads = g.squads.Get();
@@ -924,7 +1074,7 @@ void CoopUiRefresh() {
     if (p.present) {
       ++present;
       if (p.ready) ++ready;
-      name = std::string(Roman(i + 1)) + "  " + Clip(Upper(p.name), 13);
+      name = ColorTag(i) + std::string(Roman(i + 1)) + "  " + Clip(Upper(p.name), 13);
       const char* tag = (i == me && i != 0) ? "YOU   " : "";  // the host is always army I
       std::snprintf(info, sizeof(info), "%s%.0f/%d CP   %d squad%s", tag, used, cap, squads, squads == 1 ? "" : "s");
       state = p.ready ? "READY" : "PLANNING";
@@ -935,7 +1085,20 @@ void CoopUiRefresh() {
     }
     SetIfChanged(9 + 4 * i, g_cui.name[i], name);
     SetRowAvatar(i, p.present ? p.steamId : 0);
-    SetIfChanged(10 + 4 * i, g_cui.info[i], info);
+    // Player color ring: eProgressBar fill color at +0x1b0 (ARGB; the layout string is RRGGBBAA).
+    if (uintptr_t ring = g_cui.rings[i]) {
+      const uint32_t argb = p.present ? (0xff000000u | PlayerRgb(i)) : 0u;
+      if (ReadOr<uint32_t>(ring + 0x1b0, 0) != argb) *reinterpret_cast<uint32_t*>(ring + 0x1b0) = argb;
+    }
+    std::string infoLine = info;
+    if (p.present && i != me) {  // presence: where they are and what they look at
+      const room::Presence& pr = room::PresenceOf(i);
+      if (pr.at && GetTickCount64() - pr.at < 10000) {
+        if (pr.screen == "RESEARCH") infoLine += "   RESEARCH";
+        if (!pr.focus.empty()) infoLine += "   " + Clip(UnitDisplayName(pr.focus), 18);
+      }
+    }
+    SetIfChanged(10 + 4 * i, g_cui.info[i], infoLine);
     SetIfChanged(11 + 4 * i, g_cui.state[i], state);
     UpdateArmyTab(i, p);
   }
@@ -992,7 +1155,13 @@ void CoopUiTick() {
     if (want && g_cui.invite) g.setVisible(g_cui.invite, room::GetRole() != room::Role::Client);
     log::Writef("ui: Conquest MP widgets %s", want ? "shown" : "hidden (single-player Conquest)");
   }
-  if (want && (g_logicTicks.load() % 10) == 0) CoopUiRefresh();
+  if (want && (g_logicTicks.load() % 10) == 0) {
+    CoopUiRefresh();
+    if (room::GetRole() != room::Role::Client) {
+      ForceCoopMode(page);
+      GateStartButton(page);
+    }
+  }
 }
 
 void ToggleReady() {
@@ -1090,7 +1259,7 @@ void __fastcall HkSpShow(uintptr_t page) {
 // reproduce the same checksums; that is how client mirrors stay in sync with the host.
 // All hooks fire on the logic thread.
 // ---------------------------------------------------------------------------------------------
-enum class IntentKind : uint8_t { Buy, Stage, Sell, ResupplyOne, ResupplyAll, UnstageAll, Research };
+enum class IntentKind : uint8_t { Buy, Stage, Sell, ResupplyOne, ResupplyAll, UnstageAll, Research, NextMap };
 const char* KindName(IntentKind k) {
   switch (k) {
     case IntentKind::Buy: return "buy";
@@ -1100,6 +1269,7 @@ const char* KindName(IntentKind k) {
     case IntentKind::ResupplyAll: return "resupply-all";
     case IntentKind::UnstageAll: return "unstage-all";
     case IntentKind::Research: return "research";
+    case IntentKind::NextMap: return "next-map";
   }
   return "?";
 }
@@ -1183,6 +1353,7 @@ std::string DescribeIntent(const Intent& it) {
       std::snprintf(buf, sizeof(buf), "research %s (cost %.0f/%.0f/%.0f/%.0f)", it.key.c_str(), it.cost[0], it.cost[1],
                     it.cost[2], it.cost[3]);
       break;
+    case IntentKind::NextMap: std::snprintf(buf, sizeof(buf), "next battle %s (%s)", it.key.c_str(), it.defName.c_str()); break;
   }
   return buf;
 }
@@ -1233,6 +1404,7 @@ std::string FeedLine(const Intent& it, const std::string& actor) {
       if (!it.result) return std::string();
       if (it.key.rfind("reinforcement_stage_", 0) == 0 && g_conquestMp) return actor + " researched +20 CP for every army";
       return actor + " researched " + UnitDisplayName(it.key);
+    case IntentKind::NextMap: return actor + " picked the next battle";
   }
   return {};
 }
@@ -1259,7 +1431,7 @@ bool IntentFromLine(const std::string& line, Intent& it) {
   p.push_back(cur);
   if (p.size() < 8) return false;
   const int kind = std::atoi(p[0].c_str());
-  if (kind < 0 || kind > static_cast<int>(IntentKind::Research)) return false;
+  if (kind < 0 || kind > static_cast<int>(IntentKind::NextMap)) return false;
   it = Intent{};
   it.kind = static_cast<IntentKind>(kind);
   it.index = std::atoi(p[1].c_str());
@@ -1625,6 +1797,28 @@ void __fastcall HkResearchNode(uintptr_t researchView, uintptr_t node) {
   }
 }
 
+// Operation Map CONFIRM with a different point (eCampaignMap teardown, FUN_1400da4c0). Friends'
+// picks go to the host; the host's pick (its own or a friend's) is relayed to everyone.
+void __fastcall HkSetNextMap(uintptr_t view, uintptr_t point) {
+  Intent it;
+  it.kind = IntentKind::NextMap;
+  mem::ReadStdString(point + 0x58, it.key);
+  if (uintptr_t data = ReadOr<uintptr_t>(point + 0x1f8, 0)) mem::ReadStdString(data + 0x1c8, it.defName);
+  if (Forwarding()) {
+    ForwardIntent(it);
+    return;
+  }
+  const bool rec = Recording();
+  {
+    DepthGuard d;
+    g_origSetNextMap(view, point);
+  }
+  if (rec) {
+    it.result = 1;
+    RecordIntent(std::move(it), view);
+  }
+}
+
 // Unit definition by name (e.g. "single_officer(ger)"), the same way the CampaignSquads loader does.
 uintptr_t LookupDef(const std::string& name) {
   if (!g.defKeyCtor || !g.defKeyDtor || !g.defLookup || name.empty()) return 0;
@@ -1680,6 +1874,22 @@ bool ApplyIntent(const Intent& it, uintptr_t view, uint64_t& r) {
       g.markResearched(g.researchGetter(), &it.key);
       r = 1;
       RefreshAfterResearch(view, it.key);
+      return true;
+    }
+    case IntentKind::NextMap: {
+      // The game only reads the point: its name (+0x58) and its map data (+0x1f8 -> +0x1c8 preview map).
+      if (!g_origSetNextMap || it.key.empty()) return false;
+      alignas(16) uint8_t point[0x200] = {};
+      alignas(16) uint8_t data[0x200] = {};
+      static_assert(sizeof(std::string) == 0x20, "MSVC release std::string layout");
+      std::memcpy(point + 0x58, &it.key, sizeof(std::string));
+      std::memcpy(data + 0x1c8, &it.defName, sizeof(std::string));
+      *reinterpret_cast<uintptr_t*>(point + 0x1f8) = reinterpret_cast<uintptr_t>(data);
+      g_origSetNextMap(view, reinterpret_cast<uintptr_t>(point));
+      // Opening the map fires view event 0x13, which makes the page swap SELECT CAMPAIGN for START
+      // (FUN_140113d10). A replayed pick never opened the map: fire it too.
+      if (g.fireEvent) g.fireEvent(view, 0x13);
+      r = 1;
       return true;
     }
   }
@@ -1819,6 +2029,11 @@ bool OverwriteGameString(uintptr_t str, const std::string& text) {
 // Research tree labels: in Conquest MP the "Call-in Stage N" nodes raise every army's cap, so
 // their titles say so. The tree builds its icons once (vt[19]); the titles are re-set directly on
 // each icon's title text (icon+0x220) whenever the mode flips.
+uintptr_t __fastcall HkTreeDtor(uintptr_t self, uint32_t flags) {
+  if (self == g_researchTree) g_researchTree = 0;
+  return g_origTreeDtor(self, flags);
+}
+
 void __fastcall HkTreeInit(uintptr_t tree) {
   g_origTreeInit(tree);
   g_researchTree = tree;
@@ -1853,7 +2068,7 @@ void ForEachMapEntry(uintptr_t headField, F f) {
 //    redraw, as FUN_1400e1a50 does), then the tree's state refresh (vt[20], FUN_1400e1ae0);
 //  - recruit list: the view's own "tab clicked" event (8) rebuilds the open tab's unit list,
 //    which is where research-locked units become buyable.
-bool g_researchRefresh = false;  // untested in game: "researchrefresh 1" turns it on
+bool g_researchRefresh = true;  // tested in game (0.15.4); "researchrefresh 0" turns it off
 void RefreshAfterResearch(uintptr_t view, const std::string& key) {
   if (!g_researchRefresh) return;
   using VoidFn = void(__fastcall*)(uintptr_t);
@@ -1997,10 +2212,11 @@ std::string CampaignName(uintptr_t view) {
   return {};
 }
 
+// Friends keep SELECT CAMPAIGN (their Operation Map pick goes to the host) and the map preview.
 void HideHostOnlyButtons(uintptr_t page) {
   uintptr_t root = ReadOr<uintptr_t>(page + off::kPageRoot, 0);
   if (!root || !g.setVisible) return;
-  for (const char* id : {"btn_save", "btn_start", "btn_open_progress", "btn_next_map"})
+  for (const char* id : {"btn_save", "btn_start", "btn_coop"})
     if (uintptr_t w = FindChild(root, id)) g.setVisible(w, false);
   if (g_cui.invite) g.setVisible(g_cui.invite, false);
 }
@@ -2140,7 +2356,7 @@ void NetInit() {
   };
   steam::onLobbyInvite = [](uint64_t from, uint64_t) {
     if (room::GetRole() == room::Role::Client && from == room::HostId())
-      CoopFeed("Battle invite from " + Upper(room::Slot(0).name) + ": accept it to join the battle");
+      CoopFeed("Joining " + Upper(room::Slot(0).name) + "'s battle...");
   };
   // Started by Steam from a friend's "Join Game" / invite: the connect string is on the command line.
   std::wstring cl = GetCommandLineW();
@@ -2171,6 +2387,7 @@ void TestChannel() {
     log::Writef("cmd: %s", cmd.c_str());
     if (cmd == "conquestmp") OpenConquestMp();
     else if (cmd == "loopback") room::StartLoopbackClient();
+    else if (cmd.rfind("shot ", 0) == 0) overlay::RequestShot(cmd.c_str() + 5);  // "shot <path.bmp>"
     else if (cmd.rfind("fakehost", 0) == 0) {
       // "fakehost <campaign file stem>": this game joins a fake in-process host that sends that save.
       std::string stem = cmd.size() > 9 ? cmd.substr(9) : std::string("zz goh_coop test");
@@ -2192,6 +2409,7 @@ void TestChannel() {
     else if (cmd == "openmirror") log::Writef("cmd: open mirror -> %d", OpenMirrorCampaign() ? 1 : 0);
     else if (cmd == "invite") room::OpenInviteDialog();
     else if (cmd == "leave") Navigate("page_main", 0x2005);  // close the Conquest page like the mirror reload does
+    else if (cmd.rfind("loopready ", 0) == 0) room::LoopbackReady(cmd[10] == '1');
     else if (cmd.rfind("researchrefresh ", 0) == 0) { g_researchRefresh = cmd[16] == '1'; log::Writef("cmd: research refresh %d", g_researchRefresh ? 1 : 0); }
     else if (cmd.rfind("dbgoff ", 0) == 0) { g_dbgOff = std::atoi(cmd.c_str() + 7); log::Writef("cmd: dbgoff %d", g_dbgOff); }
     else if (cmd.rfind("join ", 0) == 0) room::Join(std::strtoull(cmd.c_str() + 5, nullptr, 10));
@@ -2217,6 +2435,21 @@ void TestChannel() {
         int id = IdAtIndex(idx);
         log::Writef("cmd: stage squad #%d (id %d, %s) -> stage %d = %d", idx, id, SquadNameById(id).c_str(), st,
                     id >= 0 ? (int)HkViewStage(CurrentView(), &id, st) : -1);
+      }
+    }
+    else if (cmd.rfind("act nextmap ", 0) == 0) {
+      // "act nextmap <point> <map>": what the host does with a friend's Operation Map pick.
+      char point[128] = {}, map[128] = {};
+      if (std::sscanf(cmd.c_str() + 12, "%127s %127s", point, map) == 2 && CurrentView()) {
+        Intent it;
+        it.kind = IntentKind::NextMap;
+        it.key = point;
+        it.defName = map;
+        uint64_t r = 0;
+        const bool ran = ApplyIntent(it, CurrentView(), r);
+        it.result = r;
+        if (ran) RecordIntent(it, CurrentView());
+        log::Writef("cmd: nextmap %s (%s) ran %d", point, map, ran ? 1 : 0);
       }
     }
     else if (cmd.rfind("act research ", 0) == 0) {
@@ -2253,6 +2486,44 @@ void TestChannel() {
       dump("tabbtn", g_cui.tabButtons[0]);
       dump("tabradio", ReadOr<uintptr_t>(g_cui.tabButtons[0] + 0x148, 0));
       dump("tabpic", g_cui.tabPics[0]);
+    }
+    else if (cmd == "findring") {  // where a BackgroundPanel keeps backgroundColor="FF5A3C1E"
+      uintptr_t view = CurrentView();
+      uintptr_t w = view ? FindChild(view, "goh_cmd_1_ring") : 0;
+      log::Writef("cmd: ring %p %s", (void*)w, w ? mem::ClassNameOf(w).c_str() : "-");
+      if (w) {
+        const uint32_t pats[] = {0xFF5A3C1Eu, 0x1E3C5AFFu, 0xFF1E3C5Au, 0x5A3C1EFFu, 0x005A3C1Eu, 0x001E3C5Au};
+        for (int o = 0; o < 0x800; o += 4) {
+          uint32_t v = ReadOr<uint32_t>(w + o, 0);
+          for (uint32_t p : pats)
+            if (v == p) log::Writef("cmd: ring +%03x = %08x", o, v);
+          float f = ReadOr<float>(w + o, 0);
+          if (std::fabs(f - 0x5A / 255.0f) < 0.002f || std::fabs(f - 0x3C / 255.0f) < 0.002f || std::fabs(f - 0x1E / 255.0f) < 0.002f ||
+              std::fabs(f - 0.1022f) < 0.002f || std::fabs(f - 0.0452f) < 0.001f || std::fabs(f - 0.0130f) < 0.0005f || std::fabs(f - 90.0f) < 0.01f)
+            log::Writef("cmd: ring +%03x = float %.4f", o, f);
+        }
+        std::string line;
+        for (int o = 0x100; o < 0x260; o += 4) {
+          char b[12];
+          std::snprintf(b, sizeof(b), "%08x ", ReadOr<uint32_t>(w + o, 0));
+          line += b;
+        }
+        log::Writef("cmd: ring +100: %s", line.c_str());
+      }
+    }
+    else if (cmd == "dumpbtns") {  // the Conquest page's bottom buttons: class, flags (+0x48), first fields
+      uintptr_t page = g_page.load();
+      for (int o = 0x450; o <= 0x4a0; o += 8) {
+        uintptr_t w = ReadOr<uintptr_t>(page + o, 0);
+        log::Writef("cmd: page+%03x = %p %s flags %08x", o, (void*)w, w ? mem::ClassNameOf(w).c_str() : "-",
+                    w ? ReadOr<uint32_t>(w + 0x48, 0) : 0);
+      }
+      uintptr_t root = ReadOr<uintptr_t>(page + off::kPageRoot, 0);
+      for (const char* id : {"btn_save", "btn_start", "btn_open_progress", "btn_next_map", "btn_coop"}) {
+        uintptr_t w = root ? FindChild(root, id) : 0;
+        log::Writef("cmd: %s = %p %s flags %08x", id, (void*)w, w ? mem::ClassNameOf(w).c_str() : "-",
+                    w ? ReadOr<uint32_t>(w + 0x48, 0) : 0);
+      }
     }
     else if (cmd == "caps") {
       uintptr_t opts = g.options.Get();
@@ -2337,6 +2608,7 @@ void NetTick() {
       g_room[i].ready = m.ready;
       g_room[i].status = m.status;
     }
+  PresenceTick();
 
   const uintptr_t view = CurrentView();
   std::string campaign = view ? CampaignName(view) : std::string();
@@ -2386,6 +2658,10 @@ void NetTick() {
       HideHostOnlyButtons(g_page.load());
       CoopFeed("Joined " + Upper(room::Slot(0).name) + "'s Conquest MP room");
     }
+    // The game shows START again after a map pick (view event 0x12): keep it host-only.
+    if ((g_logicTicks.load() % 10) == 0)
+      if (uintptr_t start = ReadOr<uintptr_t>(g_page.load() + 0x498, 0); start && g.setVisible && (ReadOr<uint32_t>(start + 0x48, 0) & 2))
+        g.setVisible(start, false);
     ApplyPendingOnMirror(view);
     return;
   }
@@ -2687,6 +2963,9 @@ bool Resolve() {
   report("ResupplyAll", g.resupplyAll, false);
   report("Squads::UnstageAll", g.unstageAll, false);
   report("ResearchView::Research(node)", g.researchNode, false);
+  g.setNextMap = mem::FindUnique(
+      "48 89 5c 24 08 57 48 83 ec 40 48 8b d9 4c 8d 42 58 48 81 c1 00 04 00 00 48 8b fa 49 3b c8");
+  report("View::SetNextMap (Operation Map)", g.setNextMap, false);
   // D1: unit definition by name, as the CampaignSquads loader does: key(name) -> lookup -> ~key.
   if (uintptr_t c = mem::FindUnique("48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 33 ed 48 8d 41 08 48 89 29 0f 57 c0 "
                                     "40 88 69 28 48 8b fa 48 89 41 30 48 8b d9 48 89 41 38 ba 1f 00 00 00")) {
@@ -2841,8 +3120,11 @@ bool Install() {
   Hook(g.resupplyAll, &HkResupplyAll, g_origResupplyAll, "ResupplyAll");
   Hook(g.unstageAll, &HkUnstageAll, g_origUnstageAll, "Squads::UnstageAll");
   Hook(g.researchNode, &HkResearchNode, g_origResearchNode, "ResearchView::Research(node)");
-  if (uintptr_t treeVt = mem::FindVtable(".?AVeGUI_CampaignResearchTree@GUI2@@"))
+  Hook(g.setNextMap, &HkSetNextMap, g_origSetNextMap, "View::SetNextMap (Operation Map)");
+  if (uintptr_t treeVt = mem::FindVtable(".?AVeGUI_CampaignResearchTree@GUI2@@")) {
     Hook(reinterpret_cast<uintptr_t*>(treeVt)[19], &HkTreeInit, g_origTreeInit, "research tree vt[19] (build icons)");
+    Hook(reinterpret_cast<uintptr_t*>(treeVt)[0], &HkTreeDtor, g_origTreeDtor, "research tree vt[0] (destructor)");
+  }
   if (g.getStageCP && g.stageResearched) {
     Hook(reinterpret_cast<uintptr_t>(g.getStageCP), &HkGetStageCP, g_origGetStageCP, "eCampaignOptions::GetStageCP");
     Hook(g.stageResearched, &HkStageResearched, g_origStageResearched, "IsStageResearched");

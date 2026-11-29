@@ -1,9 +1,11 @@
 #include "net/room.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <windows.h>
 
 #include <deque>
+#include <map>
 #include <vector>
 
 #include "log.h"
@@ -20,7 +22,7 @@ std::function<void(const std::string&)> feed;
 namespace {
 
 constexpr char kSep = '\x1f';
-constexpr size_t kChunk = 200 * 1024;
+constexpr size_t kChunk = 64 * 1024;  // a 1.4 MB save is ~23 chunks, paced by the outbound queue
 constexpr uint64_t kLoopbackId = 1;  // fake peer id for the in-process loopback client
 constexpr uint64_t kFakeHostId = 2;  // fake in-process host for solo testing of the client side
 
@@ -44,12 +46,16 @@ struct State {
   std::vector<Applied> log;
   // client
   std::string rxBase;
+  uint64_t rxLastAt = 0;  // last SAVE chunk (stalled download -> RESYNC)
   size_t rxBaseSize = 0;
   uint64_t rxBaseHash = 0;
   uint64_t lastSeq = 0;
   bool joining = false;
   std::string sentStatus;  // last STATUS sent to the host
   int sentPct = -1;
+  Presence pres[kSlots];
+  std::string presSent;  // last presence sent (screen|x|y|focus)
+  uint64_t presSentAt = 0;
   // heartbeat (GetTickCount64): host = last message from each member, client = from the host
   uint64_t heard[kSlots] = {};
   uint64_t hostHeard = 0;
@@ -122,14 +128,41 @@ long long N(const Parsed& p, size_t i) { return std::strtoll(F(p, i).c_str(), nu
 unsigned long long U(const Parsed& p, size_t i) { return std::strtoull(F(p, i).c_str(), nullptr, 10); }
 
 // ---- sending ----
+// Steam refuses sends once its per-peer buffer is full (EResult 25), which a whole campaign save
+// after a battle (1.4 MB) does at once. Messages therefore go through a per-peer queue that is
+// flushed as fast as Steam accepts them (in order; Tick retries).
+std::map<uint64_t, std::deque<std::string>> g_outbox;
+
+void FlushPeer(uint64_t peer, std::deque<std::string>& q) {
+  while (!q.empty()) {
+    const int r = steam::SendResult(peer, q.front());
+    if (r == 25) return;  // buffer full: try again next tick
+    if (r != 1) log::Writef("net: send to %llu failed (EResult %d, %zu bytes), dropped", (unsigned long long)peer, r, q.front().size());
+    q.pop_front();
+  }
+}
+
+void SteamSend(uint64_t peer, const std::string& m) {
+  std::deque<std::string>& q = g_outbox[peer];
+  q.push_back(m);
+  FlushPeer(peer, q);
+}
+
+void FlushOutbox() {
+  for (auto it = g_outbox.begin(); it != g_outbox.end();) {
+    FlushPeer(it->first, it->second);
+    it = it->second.empty() ? g_outbox.erase(it) : std::next(it);
+  }
+}
+
 void SendTo(uint64_t peer, const std::string& m) {
   if (peer == kLoopbackId) toLoopback.push_back(m);
-  else steam::Send(peer, m);
+  else SteamSend(peer, m);
 }
 
 void ClientSend(const std::string& m) {
   if (s.host == kFakeHostId) toFakeHost.push_back(m);
-  else steam::Send(s.host, m);
+  else SteamSend(s.host, m);
 }
 
 void ToHost(State& st, const std::string& m) {
@@ -212,6 +245,7 @@ void HostHandle(uint64_t from, const Parsed& p) {
     m.name = F(p, 3).empty() ? steam::FriendName(from) : F(p, 3);
     m.ready = false;
     m.status = "JOINING";
+    s.pres[slot] = Presence{};
     s.heard[slot] = GetTickCount64();
     log::Writef("room: %s (%llu) joined as slot %d", m.name.c_str(), (unsigned long long)from, slot);
     SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
@@ -232,6 +266,16 @@ void HostHandle(uint64_t from, const Parsed& p) {
   } else if (p.type == "INTENT") {
     if (m.status != "PLANNING") { m.status = "PLANNING"; BroadcastToClients(RosterMsg()); }
     if (applyRemoteIntent) applyRemoteIntent(slot, F(p, 0));
+  } else if (p.type == "PRES") {
+    Presence& pr = s.pres[slot];
+    pr.screen = F(p, 0).substr(0, 16);
+    pr.x = std::strtof(F(p, 1).c_str(), nullptr);
+    pr.y = std::strtof(F(p, 2).c_str(), nullptr);
+    pr.focus = F(p, 3).substr(0, 64);
+    pr.at = GetTickCount64();
+    const std::string relay = Msg("PRESB", {std::to_string(slot), pr.screen, F(p, 1), F(p, 2), pr.focus});
+    for (int i = 0; i < kSlots; ++i)
+      if (s.slots[i].present && i != s.mySlot && i != slot) SendTo(s.slots[i].id, relay);
   } else if (p.type == "STATUS") {
     const std::string now = F(p, 0).substr(0, 24);
     if (now == m.status) return;
@@ -255,6 +299,8 @@ void HostHandle(uint64_t from, const Parsed& p) {
     log::Writef("room: %s left", m.name.c_str());
     if (feed) feed(m.name + " left the room");
     m = Member{};
+    s.pres[slot] = Presence{};
+    g_outbox.erase(from);
     if (from != kLoopbackId) steam::Close(from);
     BroadcastToClients(RosterMsg());
     UpdatePresence();
@@ -282,8 +328,10 @@ void ClientHandle(State& st, const Parsed& p) {
     log::Writef("%s: welcome, slot %d, campaign '%s', save %zu bytes", who, st.mySlot, st.campaign.c_str(), st.rxBaseSize);
     st.sentPct = 0;
     SendStatus(st, "DOWNLOAD 0%");
+    st.rxLastAt = GetTickCount64();
   } else if (p.type == "SAVE") {
     st.rxBase += p.payload;
+    st.rxLastAt = GetTickCount64();
     if (st.rxBaseSize) {
       const int pct = static_cast<int>(std::min<size_t>(st.rxBase.size() * 100 / st.rxBaseSize, 99)) / 25 * 25;
       if (pct > st.sentPct) { st.sentPct = pct; SendStatus(st, "DOWNLOAD " + std::to_string(pct) + "%"); }
@@ -307,6 +355,16 @@ void ClientHandle(State& st, const Parsed& p) {
       onApplied(seq, static_cast<int>(N(p, 1)), F(p, 2), static_cast<int>(N(p, 3)), U(p, 4));
     else if (!real)
       log::Writef("loopback: applied #%llu from slot %lld: %s", (unsigned long long)seq, N(p, 1), F(p, 2).c_str());
+  } else if (p.type == "PRESB") {
+    const long long slot = N(p, 0);
+    if (slot >= 0 && slot < kSlots) {
+      Presence& pr = st.pres[slot];
+      pr.screen = F(p, 1).substr(0, 16);
+      pr.x = std::strtof(F(p, 2).c_str(), nullptr);
+      pr.y = std::strtof(F(p, 3).c_str(), nullptr);
+      pr.focus = F(p, 4).substr(0, 64);
+      pr.at = GetTickCount64();
+    }
   } else if (p.type == "ROSTER") {
     for (int i = 0; i < kSlots; ++i) {
       Member& m = st.slots[i];
@@ -423,6 +481,28 @@ void SendIntent(const std::string& intentLine) {
   if (s.role == Role::Client) ClientSend(Msg("INTENT", {intentLine}));
 }
 
+const Presence& PresenceOf(int slot) {
+  static Presence none;
+  return (slot >= 0 && slot < kSlots) ? s.pres[slot] : none;
+}
+
+void SetMyPresence(const std::string& screen, float x, float y, const std::string& focus) {
+  if (s.role == Role::None || s.mySlot < 0) return;
+  char xs[16], ys[16];
+  std::snprintf(xs, sizeof(xs), "%.3f", x);
+  std::snprintf(ys, sizeof(ys), "%.3f", y);
+  const std::string key = screen + "|" + xs + "|" + ys + "|" + focus;
+  const uint64_t now = GetTickCount64();
+  if (now - s.presSentAt < 100) return;                         // at most 10 per second
+  if (key == s.presSent && now - s.presSentAt < 2000) return;   // unchanged: keep-alive only
+  s.presSent = key;
+  s.presSentAt = now;
+  Presence& me = s.pres[s.mySlot];
+  me.screen = screen; me.x = x; me.y = y; me.focus = focus; me.at = now;
+  if (s.role == Role::Host) BroadcastToClients(Msg("PRESB", {std::to_string(s.mySlot), screen, xs, ys, focus}));
+  else if (s.host != kFakeHostId) ClientSend(Msg("PRES", {screen, xs, ys, focus}));
+}
+
 void SetMyStatus(const std::string& status) {
   if (s.role == Role::Client) SendStatus(s, status);
 }
@@ -434,6 +514,10 @@ void SetReady(bool ready) {
     s.slots[s.mySlot].ready = ready;
     BroadcastToClients(RosterMsg());
   }
+}
+
+void LoopbackReady(bool ready) {
+  if (lbActive) fromLoopback.push_back(Msg("READY", {ready ? "1" : "0"}));
 }
 
 void StartLoopbackClient() {
@@ -516,6 +600,14 @@ void FakeHostRebase(std::string saveBytes) {
 }
 
 void Tick() {
+  FlushOutbox();
+  // Client: a save download that stopped arriving is asked for again.
+  if (s.role == Role::Client && s.host != kFakeHostId && s.rxBaseSize && s.rxBase.size() < s.rxBaseSize &&
+      s.rxLastAt && GetTickCount64() - s.rxLastAt > 20000) {
+    log::Writef("room: save download stalled at %zu/%zu bytes, asking the host again", s.rxBase.size(), s.rxBaseSize);
+    s.rxLastAt = GetTickCount64();
+    ClientSend(Msg("RESYNC", {std::to_string(s.lastSeq)}));
+  }
   while (!toFakeHost.empty()) {
     std::string m = std::move(toFakeHost.front());
     toFakeHost.pop_front();
@@ -540,8 +632,10 @@ void Tick() {
       if (i == s.mySlot || !m.present || m.id == kLoopbackId || !s.heard[i] || now - s.heard[i] < kTimeoutMs) continue;
       log::Writef("room: %s timed out", m.name.c_str());
       if (feed) feed(m.name + " lost connection");
+      g_outbox.erase(m.id);
       steam::Close(m.id);
       m = Member{};
+      s.pres[i] = Presence{};
       s.heard[i] = 0;
       BroadcastToClients(RosterMsg());
       UpdatePresence();

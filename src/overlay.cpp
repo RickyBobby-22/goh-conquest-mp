@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <MinHook.h>
@@ -68,6 +69,11 @@ ID3D11DeviceContext* g_context = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 bool g_toggleWasDown = false;
 ULONGLONG g_toastUntil = 0;
+
+std::mutex g_cursorMx;
+std::vector<RemoteCursor> g_cursors;
+std::atomic<float> g_localX{-1.f}, g_localY{-1.f};
+std::atomic<bool> g_localInside{false};
 unsigned long long g_frames = 0;
 bool g_drawImGuiCursor = false;
 bool g_showDemo = false;
@@ -305,6 +311,23 @@ void PollMouseButtons(bool focused) {
   for (int i = 0; i < 3; ++i) io.AddMouseButtonEvent(i, focused && (GetAsyncKeyState(vk[i]) & 0x8000) != 0);
 }
 
+void DrawRemoteCursors(const std::vector<RemoteCursor>& list) {
+  if (list.empty()) return;
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  for (const RemoteCursor& c : list) {
+    const ImVec2 p(c.x * ds.x, c.y * ds.y);
+    const ImU32 col = IM_COL32((c.rgb >> 16) & 0xff, (c.rgb >> 8) & 0xff, c.rgb & 0xff, 255);
+    const ImU32 dark = IM_COL32(0, 0, 0, 200);
+    const ImVec2 a = p, b(p.x, p.y + 20), t(p.x + 14, p.y + 15);
+    dl->AddTriangleFilled(a, b, t, col);
+    dl->AddTriangle(a, b, t, dark, 1.5f);
+    const ImVec2 lp(p.x + 14, p.y + 16);
+    dl->AddText(ImVec2(lp.x + 1, lp.y + 1), dark, c.name);
+    dl->AddText(lp, col, c.name);
+  }
+}
+
 void DrawToast() {
   ImGui::SetNextWindowPos(ImVec2(12, 12));
   ImGui::SetNextWindowBgAlpha(0.6f);
@@ -358,6 +381,92 @@ void DrawPanel() {
   if (g_showDemo) ImGui::ShowDemoWindow(&g_showDemo);
 }
 
+std::mutex g_shotMx;
+std::string g_shotPath;  // non-empty = capture the next frame
+
+// Copies back buffer 0 to a staging texture and writes it as a top-down BMP. Render thread only.
+void CaptureShot(IDXGISwapChain* sc) {
+  std::string path;
+  {
+    std::lock_guard<std::mutex> lk(g_shotMx);
+    if (g_shotPath.empty()) return;
+    path.swap(g_shotPath);
+  }
+  ID3D11Texture2D* back = nullptr;
+  if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)))) {
+    log::Write("shot: GetBuffer failed");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC d{};
+  back->GetDesc(&d);
+  ID3D11Texture2D* src = back;
+  ID3D11Texture2D* resolved = nullptr;
+  if (d.SampleDesc.Count > 1) {
+    D3D11_TEXTURE2D_DESC r = d;
+    r.SampleDesc = {1, 0};
+    r.BindFlags = 0;
+    r.MiscFlags = 0;
+    if (SUCCEEDED(g_device->CreateTexture2D(&r, nullptr, &resolved))) {
+      g_context->ResolveSubresource(resolved, 0, back, 0, d.Format);
+      src = resolved;
+    }
+  }
+  D3D11_TEXTURE2D_DESC s = d;
+  s.SampleDesc = {1, 0};
+  s.Usage = D3D11_USAGE_STAGING;
+  s.BindFlags = 0;
+  s.MiscFlags = 0;
+  s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  s.MipLevels = 1;
+  s.ArraySize = 1;
+  ID3D11Texture2D* staging = nullptr;
+  bool ok = false;
+  if (SUCCEEDED(g_device->CreateTexture2D(&s, nullptr, &staging))) {
+    g_context->CopyResource(staging, src);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(g_context->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+      const bool rgba = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+      FILE* f = nullptr;
+      if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
+        const DWORD rowBytes = d.Width * 4, img = rowBytes * d.Height;
+        BITMAPFILEHEADER fh{};
+        BITMAPINFOHEADER ih{};
+        fh.bfType = 0x4d42;
+        fh.bfOffBits = sizeof(fh) + sizeof(ih);
+        fh.bfSize = fh.bfOffBits + img;
+        ih.biSize = sizeof(ih);
+        ih.biWidth = static_cast<LONG>(d.Width);
+        ih.biHeight = -static_cast<LONG>(d.Height);  // top-down
+        ih.biPlanes = 1;
+        ih.biBitCount = 32;
+        ih.biSizeImage = img;
+        fwrite(&fh, sizeof(fh), 1, f);
+        fwrite(&ih, sizeof(ih), 1, f);
+        std::vector<unsigned char> row(rowBytes);
+        for (UINT y = 0; y < d.Height; ++y) {
+          const unsigned char* p = static_cast<const unsigned char*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;
+          for (UINT x = 0; x < d.Width; ++x) {
+            const unsigned char* px = p + x * 4;
+            unsigned char* o = &row[x * 4];
+            o[0] = rgba ? px[2] : px[0];
+            o[1] = px[1];
+            o[2] = rgba ? px[0] : px[2];
+            o[3] = 255;
+          }
+          fwrite(row.data(), 1, rowBytes, f);
+        }
+        fclose(f);
+        ok = true;
+      }
+      g_context->Unmap(staging, 0);
+    }
+    staging->Release();
+  }
+  SafeRelease(resolved);
+  back->Release();
+  log::Writef("shot: %ux%u format %d -> %s (%s)", d.Width, d.Height, static_cast<int>(d.Format), path.c_str(), ok ? "ok" : "FAILED");
+}
+
 void RenderFrame(IDXGISwapChain* sc) {
   if (!g_imguiReady) {
     if (!InitImGui(sc)) return;
@@ -371,8 +480,21 @@ void RenderFrame(IDXGISwapChain* sc) {
   g_renderThread = GetCurrentThreadId();
   ++g_frames;
   game::Tick();
+  CaptureShot(sc);
 
   const bool focused = GetForegroundWindow() == GetAncestor(g_hwnd, GA_ROOT);
+  {
+    POINT pt{};
+    RECT rc{};
+    bool inside = false;
+    if (focused && GetCursorPos(&pt) && ScreenToClient(g_hwnd, &pt) && GetClientRect(g_hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+      const float fx = static_cast<float>(pt.x) / rc.right, fy = static_cast<float>(pt.y) / rc.bottom;
+      inside = fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1;
+      g_localX = fx;
+      g_localY = fy;
+    }
+    g_localInside = inside;
+  }
   const bool toggleDown = focused && (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
   if (toggleDown && !g_toggleWasDown) {
     g_visible = !g_visible.load();
@@ -383,7 +505,12 @@ void RenderFrame(IDXGISwapChain* sc) {
 
   const bool visible = g_visible.load();
   DrainQueue(visible);
-  if (!visible && GetTickCount64() >= g_toastUntil) {
+  std::vector<RemoteCursor> cursors;
+  {
+    std::lock_guard<std::mutex> lk(g_cursorMx);
+    cursors = g_cursors;
+  }
+  if (!visible && GetTickCount64() >= g_toastUntil && cursors.empty()) {
     g_wantMouse = false;
     g_wantKeyboard = false;
     return;
@@ -397,7 +524,8 @@ void RenderFrame(IDXGISwapChain* sc) {
   PollMouseButtons(visible && focused);
   ImGui::NewFrame();
   if (visible) DrawPanel();
-  else DrawToast();
+  else if (GetTickCount64() < g_toastUntil) DrawToast();
+  DrawRemoteCursors(cursors);
   ImGui::Render();
 
   ID3D11RenderTargetView* prevRtv = nullptr;
@@ -548,10 +676,30 @@ bool Install() {
   return true;
 }
 
+void SetRemoteCursors(const RemoteCursor* list, int count) {
+  std::lock_guard<std::mutex> lk(g_cursorMx);
+  g_cursors.assign(list, list + (count > 0 ? count : 0));
+}
+
+bool LocalCursor(float& x, float& y) {
+  x = g_localX.load();
+  y = g_localY.load();
+  return g_localInside.load();
+}
+
 void OnProcessExit() {
   if (!g_shutdown.load()) {
     log::Write("process exiting without WM_DESTROY; skipping hook/D3D teardown (threads are gone)");
   }
+}
+
+}  // namespace goh::overlay
+
+namespace goh::overlay {
+
+void RequestShot(const char* path) {
+  std::lock_guard<std::mutex> lk(g_shotMx);
+  g_shotPath = path ? path : "";
 }
 
 }  // namespace goh::overlay

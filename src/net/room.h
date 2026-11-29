@@ -41,6 +41,18 @@ void SendIntent(const std::string& intentLine);
 // Tells the host what this game is doing (sent only when it changes; old hosts ignore it).
 void SetMyStatus(const std::string& status);
 
+// ---- presence (0.16+; older versions ignore it) ----
+// Where each player is and what they point at: screen ("PREP", "RESEARCH", ...), the cursor as a
+// fraction of the game window (-1 = outside), and the unit they have selected.
+struct Presence {
+  std::string screen, focus;
+  float x = -1, y = -1;
+  unsigned long long at = 0;  // GetTickCount64 when it last changed (0 = never)
+};
+const Presence& PresenceOf(int slot);
+// Rate-limited inside (changes at most 10 per second, a keep-alive every 2 s).
+void SetMyPresence(const std::string& screen, float x, float y, const std::string& focus);
+
 // ---- both ----
 void SetReady(bool ready);
 void Tick();  // pumps Steam messages + loopback, call every logic tick
@@ -48,6 +60,8 @@ void Tick();  // pumps Steam messages + loopback, call every logic tick
 // In-process loopback: a fake client inside this game, for solo testing of the whole host->client
 // path (save transfer, applied stream). Its view of the room is logged.
 void StartLoopbackClient();
+// The loopback client toggles READY (tests START gating solo).
+void LoopbackReady(bool ready);
 // The opposite: this game joins a fake in-process host that serves saveBytes and echoes every
 // forwarded action back as APPLIED. Tests the whole client side solo.
 void StartFakeHost(const std::string& campaign, std::string saveBytes);

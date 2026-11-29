@@ -30,6 +30,8 @@ std::vector<uint64_t> LobbyMembers(uint64_t lobby);
 
 // P2P messages (ISteamNetworkingMessages), reliable, on our channel.
 bool Send(uint64_t to, const std::string& bytes);
+// Same, but returns the EResult (1 = OK, 25 = LimitExceeded: the send buffer is full, retry later).
+int SendResult(uint64_t to, const std::string& bytes);
 struct Message {
   uint64_t from = 0;
   std::string bytes;

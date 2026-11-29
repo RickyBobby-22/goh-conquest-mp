@@ -259,6 +259,12 @@ std::vector<uint64_t> LobbyMembers(uint64_t lobby) {
   return out;
 }
 
+int SendResult(uint64_t to, const std::string& bytes) {
+  if (!g_ready || !to) return 0;
+  Identity id = Id(to);
+  return a.send(a.msgs, &id, bytes.data(), static_cast<uint32_t>(bytes.size()), kSendFlags, kChannel);
+}
+
 bool Send(uint64_t to, const std::string& bytes) {
   if (!g_ready || !to) return false;
   Identity id = Id(to);

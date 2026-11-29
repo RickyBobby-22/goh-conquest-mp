@@ -34,12 +34,32 @@
 											<Children>
 												<FrameButton id="goh_cmd_1_army" placement="left">
 													<MinSize x="46" y="46"/>
+													<MaxSize x="46" y="46"/>
 													<Insets right="10"/>
-													<Text value="I" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
 													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
+												<StackPanel placement="left">
+													<MinSize x="50" y="50"/>
+													<MaxSize x="50" y="50"/>
+													<PreferredSize x="50" y="50"/>
+													<Insets right="8"/>
+													<Children>
+														<ProgressBar id="goh_cmd_1_ring" direction="horizontal" color="00000000" backgroundColor="00000000" type="left_to_right">
+															<MinSize x="50" y="50"/>
+															<MaxSize x="50" y="50"/>
+															<PreferredSize x="50" y="50"/>
+															<Value current="1.0" max="1.0" />
+														</ProgressBar>
+														<PictureDialog id="goh_cmd_1_pic" zoomMode="fit" placement="center">
+															<MinSize x="44" y="44"/>
+															<MaxSize x="44" y="44"/>
+															<Active value="false"/>
+															<Ables mouse="false"/>
+														</PictureDialog>
+													</Children>
+												</StackPanel>
 												<StaticText id="goh_cmd_1_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -56,12 +76,32 @@
 											<Children>
 												<FrameButton id="goh_cmd_2_army" placement="left">
 													<MinSize x="46" y="46"/>
+													<MaxSize x="46" y="46"/>
 													<Insets right="10"/>
-													<Text value="II" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
 													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
+												<StackPanel placement="left">
+													<MinSize x="50" y="50"/>
+													<MaxSize x="50" y="50"/>
+													<PreferredSize x="50" y="50"/>
+													<Insets right="8"/>
+													<Children>
+														<ProgressBar id="goh_cmd_2_ring" direction="horizontal" color="00000000" backgroundColor="00000000" type="left_to_right">
+															<MinSize x="50" y="50"/>
+															<MaxSize x="50" y="50"/>
+															<PreferredSize x="50" y="50"/>
+															<Value current="1.0" max="1.0" />
+														</ProgressBar>
+														<PictureDialog id="goh_cmd_2_pic" zoomMode="fit" placement="center">
+															<MinSize x="44" y="44"/>
+															<MaxSize x="44" y="44"/>
+															<Active value="false"/>
+															<Ables mouse="false"/>
+														</PictureDialog>
+													</Children>
+												</StackPanel>
 												<StaticText id="goh_cmd_2_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -78,12 +118,32 @@
 											<Children>
 												<FrameButton id="goh_cmd_3_army" placement="left">
 													<MinSize x="46" y="46"/>
+													<MaxSize x="46" y="46"/>
 													<Insets right="10"/>
-													<Text value="III" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
 													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
+												<StackPanel placement="left">
+													<MinSize x="50" y="50"/>
+													<MaxSize x="50" y="50"/>
+													<PreferredSize x="50" y="50"/>
+													<Insets right="8"/>
+													<Children>
+														<ProgressBar id="goh_cmd_3_ring" direction="horizontal" color="00000000" backgroundColor="00000000" type="left_to_right">
+															<MinSize x="50" y="50"/>
+															<MaxSize x="50" y="50"/>
+															<PreferredSize x="50" y="50"/>
+															<Value current="1.0" max="1.0" />
+														</ProgressBar>
+														<PictureDialog id="goh_cmd_3_pic" zoomMode="fit" placement="center">
+															<MinSize x="44" y="44"/>
+															<MaxSize x="44" y="44"/>
+															<Active value="false"/>
+															<Ables mouse="false"/>
+														</PictureDialog>
+													</Children>
+												</StackPanel>
 												<StaticText id="goh_cmd_3_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -100,12 +160,32 @@
 											<Children>
 												<FrameButton id="goh_cmd_4_army" placement="left">
 													<MinSize x="46" y="46"/>
+													<MaxSize x="46" y="46"/>
 													<Insets right="10"/>
-													<Text value="IV" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
 													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
+												<StackPanel placement="left">
+													<MinSize x="50" y="50"/>
+													<MaxSize x="50" y="50"/>
+													<PreferredSize x="50" y="50"/>
+													<Insets right="8"/>
+													<Children>
+														<ProgressBar id="goh_cmd_4_ring" direction="horizontal" color="00000000" backgroundColor="00000000" type="left_to_right">
+															<MinSize x="50" y="50"/>
+															<MaxSize x="50" y="50"/>
+															<PreferredSize x="50" y="50"/>
+															<Value current="1.0" max="1.0" />
+														</ProgressBar>
+														<PictureDialog id="goh_cmd_4_pic" zoomMode="fit" placement="center">
+															<MinSize x="44" y="44"/>
+															<MaxSize x="44" y="44"/>
+															<Active value="false"/>
+															<Ables mouse="false"/>
+														</PictureDialog>
+													</Children>
+												</StackPanel>
 												<StaticText id="goh_cmd_4_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
