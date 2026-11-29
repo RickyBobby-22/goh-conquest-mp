@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -558,6 +559,34 @@ uintptr_t FindChild(uintptr_t dialog, const char* id) {
   return fn(dialog, &s);
 }
 
+// GUI2 widget geometry (RE 2026-11-29): +0x98/+0x9c position relative to the parent, +0xa0/+0xa4
+// size, +0xf0 parent, +0xd8/+0xe0 children vector, +0x48 flags (bit 0x2 visible), +0x58 id.
+struct WidgetHit {
+  uintptr_t w = 0;
+  float x = 0, y = 0, wd = 0, ht = 0;  // absolute, in game pixels
+};
+// Appends every visible widget under (px, py), outermost first, deepest last (later siblings
+// are drawn on top, so they win).
+void HitChain(uintptr_t w, float ox, float oy, float px, float py, std::vector<WidgetHit>& out, int depth) {
+  if (!w || depth > 40 || !(ReadOr<uint32_t>(w + 0x48, 0) & 2)) return;
+  const float x = ox + ReadOr<int>(w + 0x98, 0), y = oy + ReadOr<int>(w + 0x9c, 0);
+  const float wd = static_cast<float>(ReadOr<int>(w + 0xa0, 0)), ht = static_cast<float>(ReadOr<int>(w + 0xa4, 0));
+  const bool inside = px >= x && py >= y && px < x + wd && py < y + ht;
+  if (depth > 0 && !inside) return;  // the root may be zero-sized; its children still count
+  if (inside) out.push_back(WidgetHit{w, x, y, wd, ht});
+  uintptr_t b = ReadOr<uintptr_t>(w + 0xd8, 0), e = ReadOr<uintptr_t>(w + 0xe0, 0);
+  if (!b || e < b || e - b > 0x2000) return;
+  // Every child under the point is explored and the deepest branch wins (topmost on a tie):
+  // overlay layers such as the drag-and-drop panel cover the cards without containing them.
+  std::vector<WidgetHit> best;
+  for (uintptr_t c = e; c > b; c -= 8) {
+    std::vector<WidgetHit> sub;
+    HitChain(ReadOr<uintptr_t>(c - 8, 0), x, y, px, py, sub, depth + 1);
+    if (sub.size() > best.size()) best.swap(sub);
+  }
+  out.insert(out.end(), best.begin(), best.end());
+}
+
 void SetText(uintptr_t widget, const std::string& text) {
   uintptr_t vt = ReadOr<uintptr_t>(widget, 0);
   auto fn = reinterpret_cast<SetTextFn>(ReadOr<uintptr_t>(vt + off::kWidgetSetTextVt, 0));
@@ -961,12 +990,21 @@ std::string LocalFocus() {
 }
 
 // Sends this game's presence and turns the others' into cursors on the same screen.
-bool g_fakePres = false;  // dev "fakepres 1": the loopback friend circles its cursor on our screen
+std::string PingTargetAt(const std::string& screen, float px, float py, std::string* label);
+bool ResolvePingTarget(const std::string& target, float& x, float& y, float& wd, float& ht);
+void ResearchButtonOutlines(const std::string& screen);
+HWND GameHwnd();
+unsigned PlayerRgb(int slot);
+
+int g_fakePres = 0;  // dev "fakepres 1": the loopback friend circles its cursor on our screen and pings; 2: it sits in the research tree
 
 void PresenceTick() {
   static bool hadCursors = false;
   if (room::GetRole() == room::Role::None) {
-    if (hadCursors) overlay::SetRemoteCursors(nullptr, 0);
+    if (hadCursors) {
+      overlay::SetRemoteCursors(nullptr, 0);
+      overlay::SetOutlines(nullptr, 0);
+    }
     hadCursors = false;
     return;
   }
@@ -976,8 +1014,61 @@ void PresenceTick() {
   room::SetMyPresence(screen, inside ? x : -1.f, inside ? y : -1.f, LocalFocus());
   if (g_fakePres && (g_logicTicks.load() % 6) == 0) {
     const float t = static_cast<float>(GetTickCount64() % 8000) / 8000.0f * 6.2832f;
-    room::LoopbackPresence(screen, 0.45f + 0.2f * std::cos(t), 0.45f + 0.2f * std::sin(t), "Panzer IV Ausf. H");
+    room::LoopbackPresence(g_fakePres == 2 ? std::string("RESEARCH") : screen, 0.45f + 0.2f * std::cos(t), 0.45f + 0.2f * std::sin(t),
+                           "Panzer IV Ausf. H");
   }
+  static unsigned long long lastFakePing = 0;
+  if (g_fakePres == 1 && GetTickCount64() - lastFakePing > 3000) {  // rotates: veteran card, army card, empty space
+    static int n = 0;
+    lastFakePing = GetTickCount64();
+    const int k = n++ % 3;
+    if (screen == "RESEARCH") room::LoopbackPing(screen, 0.5f, 0.5f, "Call-in Stage", k == 2 ? "" : "R:reinforcement_stage_3");
+    else if (k == 0) room::LoopbackPing(screen, 0.62f, 0.3f, "Veteran squad", "V:1");
+    else if (k == 1) room::LoopbackPing(screen, 0.8f, 0.3f, "leIG 18", "A:0");
+    else room::LoopbackPing(screen, 0.55f, 0.75f, "", "");
+  }
+  // Pings: middle-click on the prep/research screen. On a card or research node, everyone's game
+  // outlines its own copy of it; on empty space, a ring marks the spot.
+  {
+    static unsigned long long lastPing = 0;
+    float px = 0, py = 0;
+    RECT rc{};
+    const bool haveRc = GameHwnd() && GetClientRect(GameHwnd(), &rc) && rc.right > 0 && rc.bottom > 0;
+    if (overlay::TakeLocalPing(px, py) && (screen == "PREP" || screen == "RESEARCH") && haveRc &&
+        GetTickCount64() - lastPing > 400) {
+      lastPing = GetTickCount64();
+      std::string label;
+      const std::string target = PingTargetAt(screen, px * rc.right, py * rc.bottom, &label);
+      room::SendPing(screen, px, py, label, target);
+    }
+    room::PingEvent e;
+    while (room::TakePing(e)) {
+      if (e.screen != screen || e.slot < 0 || e.slot >= 4 || !haveRc) continue;
+      overlay::Ping p;
+      p.x = e.x;
+      p.y = e.y;
+      p.rgb = PlayerRgb(e.slot);
+      const std::string who = Clip(Upper(room::Slot(e.slot).name), 16);
+      std::snprintf(p.name, sizeof(p.name), "%s", who.c_str());
+      if (!e.focus.empty()) std::snprintf(p.label, sizeof(p.label), "%s", Clip(e.focus, 28).c_str());
+      float x, y, wd, ht;
+      if (!e.target.empty()) {
+        if (!ResolvePingTarget(e.target, x, y, wd, ht)) {  // not on our screen right now (other tab, scrolled)
+          CoopFeed(ColorTag(e.slot) + who + "<c(9a8f80)> pinged " + (e.focus.empty() ? std::string("something") : e.focus));
+          log::Writef("ping: slot %d target %s not visible here", e.slot, e.target.c_str());
+          continue;
+        }
+        p.hasRect = true;
+        p.rx = x / rc.right;
+        p.ry = y / rc.bottom;
+        p.rw = wd / rc.right;
+        p.rh = ht / rc.bottom;
+      }
+      overlay::AddPing(p);
+      log::Writef("ping: slot %d on %s target '%s' %s", e.slot, e.screen.c_str(), e.target.c_str(), p.hasRect ? "outlined" : "ring");
+    }
+  }
+  if ((g_logicTicks.load() % 10) == 0) ResearchButtonOutlines(screen);
   if ((g_logicTicks.load() % 3) != 0) return;
   overlay::RemoteCursor list[4];
   int n = 0;
@@ -1402,6 +1493,7 @@ std::string SquadNameById(int id) {
 }
 
 // Activity feed line for a locally performed action (nullopt-like empty string = nothing to show).
+int VanillaStageCP(uintptr_t opts, int n);  // army caps section
 std::string FeedLine(const Intent& it, const std::string& actor) {
   const bool ok = !(it.kind == IntentKind::Stage || it.kind == IntentKind::Buy) || (it.result & 0xff);
   if (!ok) return {};
@@ -1418,7 +1510,8 @@ std::string FeedLine(const Intent& it, const std::string& actor) {
     case IntentKind::UnstageAll: return actor + " cleared stage " + Roman(it.stage);
     case IntentKind::Research:
       if (!it.result) return std::string();
-      if (it.key.rfind("reinforcement_stage_", 0) == 0 && g_conquestMp) return actor + " researched +20 CP for every army";
+      if (it.key.rfind("reinforcement_stage_", 0) == 0 && it.key.size() == 21 && g_conquestMp)
+        return actor + " researched +" + std::to_string(VanillaStageCP(g.options.Get(), it.key.back() - '0')) + " CP for the team";
       return actor + " researched " + UnitDisplayName(it.key);
     case IntentKind::NextMap: return actor + " picked the next battle";
   }
@@ -1999,13 +2092,16 @@ void __fastcall HkViewEvent(uintptr_t view, uintptr_t event) {
 // ---------------------------------------------------------------------------------------------
 // Conquest MP army caps (DESIGN: stage N = player N's army). In Conquest MP only:
 //  - armies I..IV are open from the first battle (IsStageResearched -> true for 1..4);
-//  - every army's cap = kArmyBaseCP + kArmyCPPerResearch x (researched "Call-in Stage 2..5");
+//  - the TEAM gets what one vanilla Conquest player would have: the sum of the vanilla stage caps
+//    unlocked so far (stage I + one more per researched "Call-in Stage 2..5": 50, 125, 225, 350,
+//    500 with the stock StageCP 50 75 100 125 150), split evenly between the players in the room.
+//    More players = less CP each; the team total never exceeds vanilla;
 //  - the unowned 5th stage gets cap 0; specials/emplacements stay vanilla;
-//  - GlobalMaxCP is raised to fit 4 full armies + specials + emplacements (restored outside MP).
-// The cap derives from the campaign's research list only, so host and mirrors agree without
-// any extra message.
+//  - GlobalMaxCP is raised only if the armies plus specials/emplacements would not fit.
+// The cap derives from the research list and the roster (both shared), so host and mirrors agree
+// without any extra message.
 // ---------------------------------------------------------------------------------------------
-constexpr int kArmyBaseCP = 60, kArmyCPPerResearch = 20, kArmies = 4;
+constexpr int kArmies = 4;
 uintptr_t g_researchObj = 0;  // the eCampaignResearch the game passes to IsStageResearched
 int g_armyCap = 0;            // current cap per army (0 = not computed yet / not in MP)
 int g_savedGlobalMaxCP = -1;  // vanilla GlobalMaxCP while we override it
@@ -2015,10 +2111,23 @@ int StageCount(uintptr_t opts) {
   return (e >= b && (e - b) / 4 < 32) ? static_cast<int>((e - b) / 4) : 0;
 }
 
+// Vanilla cap of stage n (1-based) from the campaign options, bypassing our hook.
+int VanillaStageCP(uintptr_t opts, int n) {
+  return (opts && g_origGetStageCP && n >= 1 && n <= StageCount(opts)) ? std::max(0, g_origGetStageCP(opts, n)) : 0;
+}
+
+// Players sharing the team CP: everyone present in the room (1 when alone or not hosting).
+int CapPlayers() {
+  int n = 0;
+  for (int i = 0; i < kArmies; ++i) n += g_room[i].present ? 1 : 0;
+  return std::max(1, n);
+}
+
 int __fastcall HkGetStageCP(uintptr_t opts, int stage) {
   if (g_conquestMp && g_armyCap > 0) {
     const int n = StageCount(opts);
-    if (stage >= 1 && stage <= n) return stage <= kArmies ? g_armyCap : 0;
+    // Armies of players in the room share the team CP; open slots get none.
+    if (stage >= 1 && stage <= n) return (stage <= kArmies && g_room[stage - 1].present) ? g_armyCap : 0;
   }
   return g_origGetStageCP(opts, stage);
 }
@@ -2078,6 +2187,158 @@ void ForEachMapEntry(uintptr_t headField, F f) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Ping targets and UI outlines. A ping names what it points at, so every game outlines its own
+// copy of that card (layouts differ between screen sizes, so raw positions don't line up):
+//   "U:<unit>"      reinforcement card (eGUI_ReinforcementsPortrait, unit def at +0x2e8)
+//   "V:<squad #>"   veteran card (eGUI_VeteransPortrait, squad id at +0x2f4)
+//   "A:<squad #>"   army (stage) card (eGUI_StagePortrait, squad id at +0x2f4)
+//   "R:<key>"       research node (research tree icon map, key -> icon)
+// Squads go by list position (ids differ per game).
+// ---------------------------------------------------------------------------------------------
+int IndexOfId(int id);
+int IdAtIndex(int index);
+std::string SquadNameById(int id);
+
+HWND GameHwnd() {
+  static HWND h = nullptr;
+  if (!h || !IsWindow(h)) h = FindWindowW(L"GoH_WND", nullptr);
+  return h;
+}
+
+// Absolute rect (game pixels) of a visible widget, clipped to scroll viewports: false when it is
+// hidden, scrolled out of view or zero-sized.
+bool WidgetAbsRect(uintptr_t w, float& x, float& y, float& wd, float& ht) {
+  std::vector<uintptr_t> chain;
+  for (uintptr_t p = w; p && chain.size() < 64; p = ReadOr<uintptr_t>(p + 0xf0, 0)) {
+    if (!(ReadOr<uint32_t>(p + 0x48, 0) & 2)) return false;
+    chain.push_back(p);
+  }
+  float ax = 0, ay = 0;
+  float cx0 = -1e9f, cy0 = -1e9f, cx1 = 1e9f, cy1 = 1e9f;  // clip from viewports
+  for (size_t i = chain.size(); i-- > 0;) {
+    const uintptr_t p = chain[i];
+    ax += ReadOr<int>(p + 0x98, 0);
+    ay += ReadOr<int>(p + 0x9c, 0);
+    if (i > 0 && mem::ClassNameOf(p).find("eViewport") != std::string::npos) {
+      cx0 = std::max(cx0, ax);
+      cy0 = std::max(cy0, ay);
+      cx1 = std::min(cx1, ax + ReadOr<int>(p + 0xa0, 0));
+      cy1 = std::min(cy1, ay + ReadOr<int>(p + 0xa4, 0));
+    }
+  }
+  wd = static_cast<float>(ReadOr<int>(w + 0xa0, 0));
+  ht = static_cast<float>(ReadOr<int>(w + 0xa4, 0));
+  x = ax;
+  y = ay;
+  const float mx = x + wd / 2, my = y + ht / 2;
+  return wd > 0 && ht > 0 && mx >= cx0 && mx <= cx1 && my >= cy0 && my <= cy1;
+}
+
+template <typename F>
+void ForEachVisibleWidget(uintptr_t w, F&& f, int depth = 0) {
+  if (!w || depth > 40 || !(ReadOr<uint32_t>(w + 0x48, 0) & 2)) return;
+  f(w);
+  uintptr_t b = ReadOr<uintptr_t>(w + 0xd8, 0), e = ReadOr<uintptr_t>(w + 0xe0, 0);
+  if (!b || e < b || e - b > 0x2000) return;
+  for (uintptr_t c = b; c < e; c += 8) ForEachVisibleWidget(ReadOr<uintptr_t>(c, 0), f, depth + 1);
+}
+
+std::string CardTarget(uintptr_t w, std::string* label) {
+  const std::string cls = mem::ClassNameOf(w);
+  if (cls.find("eGUI_ReinforcementsPortrait") != std::string::npos) {
+    std::string name;
+    uintptr_t def = ReadOr<uintptr_t>(w + 0x2e8, 0);
+    if (!def || !mem::ReadStdString(def + 0x48, name, 96) || name.empty()) return {};
+    if (label) *label = UnitDisplayName(name);
+    return "U:" + name;
+  }
+  const bool vet = cls.find("eGUI_VeteransPortrait") != std::string::npos, army = cls.find("eGUI_StagePortrait") != std::string::npos;
+  if (vet || army) {
+    const int id = ReadOr<int>(w + 0x2f4, -1), idx = id >= 0 ? IndexOfId(id) : -1;  // squad id (+0x2e8 = veterancy)
+    if (idx < 0) return {};
+    if (label) *label = UnitDisplayName(SquadNameById(id));
+    return std::string(vet ? "V:" : "A:") + std::to_string(idx);
+  }
+  return {};
+}
+
+// What the player points at (game pixels px, py) on their current screen, or "" for empty space.
+std::string PingTargetAt(const std::string& screen, float px, float py, std::string* label) {
+  if (screen == "RESEARCH" && g_researchTree) {
+    std::string found;
+    ForEachMapEntry(g_researchTree + 0x1d8, [&](uintptr_t keyStr, uintptr_t icon) {
+      float x, y, wd, ht;
+      std::string key;
+      if (!found.empty() || !icon || !WidgetAbsRect(icon, x, y, wd, ht)) return;
+      if (px >= x && py >= y && px < x + wd && py < y + ht && mem::ReadStdString(keyStr, key, 128)) {
+        found = "R:" + key;
+        if (label) *label = UnitDisplayName(key);
+      }
+    });
+    return found;
+  }
+  uintptr_t page = g_page.load();
+  uintptr_t root = page ? ReadOr<uintptr_t>(page + off::kPageRoot, 0) : 0;
+  std::vector<WidgetHit> chain;
+  HitChain(root, 0, 0, px, py, chain, 0);
+  for (size_t i = chain.size(); i-- > 0;)
+    if (std::string t = CardTarget(chain[i].w, label); !t.empty()) return t;
+  return {};
+}
+
+// This game's widget for a ping target, as a rect in game pixels.
+bool ResolvePingTarget(const std::string& target, float& x, float& y, float& wd, float& ht) {
+  if (target.size() < 3 || target[1] != ':') return false;
+  const std::string val = target.substr(2);
+  if (target[0] == 'R') {
+    if (!g_researchTree) return false;
+    bool ok = false;
+    ForEachMapEntry(g_researchTree + 0x1d8, [&](uintptr_t keyStr, uintptr_t icon) {
+      std::string key;
+      if (!ok && icon && mem::ReadStdString(keyStr, key, 128) && key == val) ok = WidgetAbsRect(icon, x, y, wd, ht);
+    });
+    return ok;
+  }
+  uintptr_t page = g_page.load();
+  uintptr_t root = page ? ReadOr<uintptr_t>(page + off::kPageRoot, 0) : 0;
+  bool ok = false;
+  ForEachVisibleWidget(root, [&](uintptr_t w) {
+    if (ok) return;
+    const std::string t = CardTarget(w, nullptr);
+    if (t == target) ok = WidgetAbsRect(w, x, y, wd, ht);
+  });
+  return ok;
+}
+
+// Friends in the research tree: their color frames the RESEARCH TREE button on our prep screen.
+void ResearchButtonOutlines(const std::string& screen) {
+  static bool had = false;
+  std::vector<overlay::Outline> list;
+  RECT rc{};
+  uintptr_t view = CurrentView();
+  uintptr_t btn = view ? FindChild(view, "btn_open_research") : 0;
+  float x, y, wd, ht;
+  if (screen == "PREP" && btn && GameHwnd() && GetClientRect(GameHwnd(), &rc) && rc.right > 0 && rc.bottom > 0 &&
+      WidgetAbsRect(btn, x, y, wd, ht)) {
+    const int me = room::MySlot();
+    const unsigned long long now = GetTickCount64();
+    for (int i = 0; i < 4; ++i) {
+      const room::Presence& pr = room::PresenceOf(i);
+      if (i == me || !room::Slot(i).present || !pr.at || now - pr.at > 5000 || pr.screen != "RESEARCH") continue;
+      overlay::Outline o;
+      o.x = x / rc.right;
+      o.y = y / rc.bottom;
+      o.w = wd / rc.right;
+      o.h = ht / rc.bottom;
+      o.rgb = PlayerRgb(i);
+      list.push_back(o);
+    }
+  }
+  if (!list.empty() || had) overlay::SetOutlines(list.data(), static_cast<int>(list.size()));
+  had = !list.empty();
+}
+
 // A research applied from the network (host replaying a friend's, or a mirror replaying the
 // host's) skips the UI updates the tree's own node handler does. Do them here:
 //  - research tree (if built): the node's state = researched (icon+0x2e8 = 1, then its vt+0x1d0
@@ -2129,12 +2390,13 @@ void ResearchLabelsTick() {
     if (n < '2' || n > '5') return;
     uintptr_t title = ReadOr<uintptr_t>(icon + 0x220, 0);
     if (!title) return;
-    std::string text = mp ? std::string("+20 CP per army") : Localize("main_menu2/dynamic_campaign/" + key);
+    const int add = VanillaStageCP(g.options.Get(), n - '0');
+    std::string text = mp ? "+" + std::to_string(add) + " CP for the team" : Localize("main_menu2/dynamic_campaign/" + key);
     if (text.empty()) return;
     SetText(title, text);
     ++done;
   });
-  log::Writef("caps: research tree labels %s (%d nodes)", mp ? "set to +20 CP per army" : "restored", done);
+  log::Writef("caps: research tree labels %s (%d nodes)", mp ? "set to +N CP for the team" : "restored", done);
   shownMp = mp;
   forTree = g_researchTree;
 }
@@ -2157,13 +2419,30 @@ void ArmyCapsTick() {
   if (!g_researchObj) return;
   int researched = 0;
   for (int n = 2; n <= 5; ++n) researched += g_origStageResearched(g_researchObj, n) ? 1 : 0;
-  const int cap = kArmyBaseCP + kArmyCPPerResearch * researched;
-  if (cap != g_armyCap) {
-    log::Writef("caps: army cap %d CP (%d stage research%s)", cap, researched, researched == 1 ? "" : "es");
-    if (g_armyCap > 0 && cap > g_armyCap) CoopFeed("Every army can now field " + std::to_string(cap) + " CP");
+  int team = 0;
+  for (int n = 1; n <= 1 + researched; ++n) team += VanillaStageCP(opts, n);
+  if (team <= 0) return;  // options not readable yet
+  const int players = CapPlayers();
+  const int cap = team / players;
+  static int lastTeam = 0, lastPlayers = 0;
+  if (cap != g_armyCap || team != lastTeam || players != lastPlayers) {
+    log::Writef("caps: team %d CP (%d stage research%s) / %d player%s = %d CP per army", team, researched,
+                researched == 1 ? "" : "es", players, players == 1 ? "" : "s", cap);
+    log::Writef("caps: vanilla stage caps %d %d %d %d %d", VanillaStageCP(opts, 1), VanillaStageCP(opts, 2),
+                VanillaStageCP(opts, 3), VanillaStageCP(opts, 4), VanillaStageCP(opts, 5));
+    if (g_armyCap > 0 && cap != g_armyCap)
+      CoopFeed("Every army can now field " + std::to_string(cap) + " CP (" + std::to_string(team) + " for the team)");
     g_armyCap = cap;
+    lastTeam = team;
+    lastPlayers = players;
+    // Redraw the stage panel (its "used/cap" header): the view's own "stage tab changed" event.
+    if (uintptr_t view = CurrentView(); view && g_origViewEvent) {
+      alignas(16) unsigned char ev[0x40] = {};
+      *reinterpret_cast<int*>(ev + 8) = 0x10;
+      g_origViewEvent(view, reinterpret_cast<uintptr_t>(ev));
+    }
   }
-  const int total = kArmies * cap + ReadOr<int>(opts + off::kOptSpecialCP, 0) + ReadOr<int>(opts + off::kOptEmplacementCP, 0);
+  const int total = players * cap + ReadOr<int>(opts + off::kOptSpecialCP, 0) + ReadOr<int>(opts + off::kOptEmplacementCP, 0);
   int& gmax = *reinterpret_cast<int*>(opts + off::kOptGlobalMaxCP);
   if (g_savedGlobalMaxCP < 0) g_savedGlobalMaxCP = gmax;
   const int want = std::max(g_savedGlobalMaxCP, total);
@@ -2503,11 +2782,142 @@ void TestChannel() {
       dump("tabradio", ReadOr<uintptr_t>(g_cui.tabButtons[0] + 0x148, 0));
       dump("tabpic", g_cui.tabPics[0]);
     }
-    else if (cmd.rfind("fakepres ", 0) == 0) g_fakePres = cmd[9] == '1';
+    else if (cmd.rfind("fakepres ", 0) == 0) g_fakePres = cmd[9] - '0';
     else if (cmd.rfind("demonames ", 0) == 0) {  // made-up names, no Steam pictures (public screenshots)
       const bool on = cmd[10] == '1';
       room::DemoNames(on);
       g_demoPics = on;
+    }
+    else if (cmd == "hit") {  // widget chain under the mouse (deepest last)
+      float fx = 0, fy = 0;
+      RECT rc{};
+      HWND hwnd = FindWindowW(L"GoH_WND", nullptr);
+      if (!overlay::LocalCursor(fx, fy) || !hwnd || !GetClientRect(hwnd, &rc)) {
+        log::Write("cmd: hit: cursor not over the game");
+      } else {
+        const float px = fx * rc.right, py = fy * rc.bottom;
+        uintptr_t page = g_page.load();
+        uintptr_t root = page ? ReadOr<uintptr_t>(page + off::kPageRoot, 0) : 0;
+        std::vector<WidgetHit> chain;
+        HitChain(root, 0, 0, px, py, chain, 0);
+        log::Writef("cmd: hit at %.0f,%.0f: %zu widgets", px, py, chain.size());
+        for (const WidgetHit& h : chain) {
+          std::string id;
+          mem::ReadStdString(h.w + 0x58, id, 64);
+          log::Writef("cmd:   %p %s '%s' rect %.0f,%.0f %.0fx%.0f", (void*)h.w, mem::ClassNameOf(h.w).c_str(), id.c_str(), h.x, h.y,
+                      h.wd, h.ht);
+        }
+        for (const WidgetHit& h : chain) {  // card-like widgets: fields that point at game objects
+          const std::string cls = mem::ClassNameOf(h.w);
+          if (cls.find("Portrait") == std::string::npos && cls.find("Research") == std::string::npos && cls.find("Icon") == std::string::npos) continue;
+          for (int o = 0x1c0; o < 0x340; o += 8) {
+            uintptr_t v = ReadOr<uintptr_t>(h.w + o, 0);
+            std::string vc = v > 0x10000 ? mem::ClassNameOf(v) : std::string();
+            std::string s;
+            if (vc.empty()) mem::ReadStdString(h.w + o, s, 48);
+            if (!vc.empty() || (s.size() > 2 && s.size() < 48 && std::isalpha(static_cast<unsigned char>(s[0]))))
+              log::Writef("cmd:   %s +%03x = %p %s %s", cls.c_str(), o, (void*)v, vc.c_str(), s.c_str());
+            int iv = ReadOr<int>(h.w + o, -1);
+            if (vc.empty() && s.empty() && iv >= 0 && iv < 64) log::Writef("cmd:   %s +%03x = int %d", cls.c_str(), o, iv);
+          }
+        }
+        if (!chain.empty()) {  // the deepest widget's children (two levels)
+          std::function<void(uintptr_t, int)> kids = [&](uintptr_t w, int lvl) {
+            uintptr_t b = ReadOr<uintptr_t>(w + 0xd8, 0), e = ReadOr<uintptr_t>(w + 0xe0, 0);
+            if (!b || e < b || e - b > 0x2000) return;
+            int shown = 0;
+            for (uintptr_t c = b; c < e && shown < 8; c += 8, ++shown) {
+              uintptr_t k = ReadOr<uintptr_t>(c, 0);
+              log::Writef("cmd:   %*s child %p %s pos %d,%d size %dx%d flags %x", lvl * 2, "", (void*)k, mem::ClassNameOf(k).c_str(),
+                          ReadOr<int>(k + 0x98, 0), ReadOr<int>(k + 0x9c, 0), ReadOr<int>(k + 0xa0, 0), ReadOr<int>(k + 0xa4, 0),
+                          ReadOr<uint32_t>(k + 0x48, 0));
+              if (lvl < 2) kids(k, lvl + 1);
+            }
+          };
+          kids(chain.back().w, 1);
+        }
+      }
+    }
+    else if (cmd.rfind("pingat ", 0) == 0) {  // "pingat <fx> <fy>": as if this player middle-clicked there
+      float fx = 0, fy = 0;
+      RECT rc{};
+      if (std::sscanf(cmd.c_str() + 7, "%f %f", &fx, &fy) == 2 && GameHwnd() && GetClientRect(GameHwnd(), &rc)) {
+        std::string label;
+        const std::string screen = LocalScreen();
+        const std::string target = PingTargetAt(screen, fx * rc.right, fy * rc.bottom, &label);
+        log::Writef("cmd: pingat %.2f,%.2f on %s -> target '%s' (%s)", fx, fy, screen.c_str(), target.c_str(), label.c_str());
+        room::SendPing(screen, fx, fy, label, target);
+      }
+    }
+    else if (cmd == "cards") {  // squad cards vs squad ids (what +0x2e8 holds)
+      std::string ids;
+      for (int id : SquadIds()) ids += std::to_string(id) + " ";
+      log::Writef("cmd: squad ids in list order: %s", ids.c_str());
+      {  // offsets that hold the squad id on every veteran card (cards are in list order)
+        std::vector<int> idv = SquadIds();
+        std::vector<uintptr_t> cards;
+        uintptr_t pg = g_page.load();
+        ForEachVisibleWidget(pg ? ReadOr<uintptr_t>(pg + off::kPageRoot, 0) : 0, [&](uintptr_t w) {
+          if (mem::ClassNameOf(w).find("eGUI_VeteransPortrait") != std::string::npos) cards.push_back(w);
+        });
+        std::string hits;
+        for (int o = 0; o < 0x800 && !cards.empty() && cards.size() == idv.size(); o += 4) {
+          bool all = true;
+          for (size_t k = 0; k < cards.size() && all; ++k) all = ReadOr<int>(cards[k] + o, -1) == idv[k];
+          if (all) hits += "+" + std::to_string(o) + " ";
+          bool ptr = true;  // or a pointer to an object holding the id at +0..+0x80
+          (void)ptr;
+        }
+        log::Writef("cmd: %zu veteran cards; id offsets (decimal): %s", cards.size(), hits.c_str());
+      }
+      uintptr_t page = g_page.load();
+      ForEachVisibleWidget(page ? ReadOr<uintptr_t>(page + off::kPageRoot, 0) : 0, [](uintptr_t w) {
+        const std::string cls = mem::ClassNameOf(w);
+        if (cls.find("eGUI_VeteransPortrait") == std::string::npos && cls.find("eGUI_StagePortrait") == std::string::npos) return;
+        log::Writef("cmd:   %s +2b0 %d +2e0 %d +2e4 %d +2e8 %d +2ec %d +2f0 %d", cls.c_str(), ReadOr<int>(w + 0x2b0, -1), ReadOr<int>(w + 0x2e0, -1),
+                    ReadOr<int>(w + 0x2e4, -1), ReadOr<int>(w + 0x2e8, -1), ReadOr<int>(w + 0x2ec, -1), ReadOr<int>(w + 0x2f0, -1));
+      });
+    }
+    else if (cmd == "dumprect") {  // widget geometry: the ring is 50x50, the picture 44x44 (layout)
+      uintptr_t view = CurrentView();
+      uintptr_t ring = view ? FindChild(view, "goh_cmd_1_ring") : 0, pic = view ? FindChild(view, "goh_cmd_1_pic") : 0;
+      for (auto [tag, w, want] : {std::tuple{"ring", ring, 50}, std::tuple{"pic", pic, 44}}) {
+        if (!w) continue;
+        std::string ints, floats;
+        for (int o = 0x40; o < 0x200; o += 4) {
+          const int v = ReadOr<int>(w + o, 0);
+          const float f = ReadOr<float>(w + o, 0);
+          char b[48];
+          if (v == want) { std::snprintf(b, sizeof(b), "+%03x ", o); ints += b; }
+          if (std::fabs(f - want) < 0.01f) { std::snprintf(b, sizeof(b), "+%03x ", o); floats += b; }
+        }
+        log::Writef("cmd: %s %p int %d at %s| float at %s", tag, (void*)w, want, ints.c_str(), floats.c_str());
+        std::string line;
+        for (int o = 0x40; o < 0x120; o += 4) {
+          char b[16];
+          std::snprintf(b, sizeof(b), "%08x ", ReadOr<uint32_t>(w + o, 0));
+          line += b;
+        }
+        log::Writef("cmd: %s +40: %s", tag, line.c_str());
+      }
+      // parent: an object near the ring that holds pointers to both ring and pic (children list)
+      for (int o = 0; o < 0x200 && ring && pic; o += 8) {
+        uintptr_t cand = ReadOr<uintptr_t>(ring + o, 0);
+        if (cand < 0x10000 || cand == ring) continue;
+        for (int q = 0; q < 0x400; q += 8) {
+          uintptr_t vb = ReadOr<uintptr_t>(cand + q, 0), ve = ReadOr<uintptr_t>(cand + q + 8, 0);
+          if (vb < 0x10000 || ve <= vb || ve - vb > 0x800) continue;
+          bool hasRing = false, hasPic = false;
+          for (uintptr_t e = vb; e < ve; e += 8) {
+            uintptr_t x = ReadOr<uintptr_t>(e, 0);
+            hasRing |= x == ring;
+            hasPic |= x == pic;
+          }
+          if (hasRing && hasPic)
+            log::Writef("cmd: ring+%03x -> %p (%s) children vector at +%03x (%llu entries)", o, (void*)cand,
+                        mem::ClassNameOf(cand).c_str(), q, (unsigned long long)((ve - vb) / 8));
+        }
+      }
     }
     else if (cmd == "findring") {  // where a BackgroundPanel keeps backgroundColor="FF5A3C1E"
       uintptr_t view = CurrentView();

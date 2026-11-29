@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cfloat>
 #include <cstdio>
 #include <mutex>
@@ -333,6 +334,84 @@ void DrawRemoteCursors(const std::vector<RemoteCursor>& list) {
   }
 }
 
+struct LivePing {
+  Ping p;
+  unsigned long long start = 0;
+};
+std::mutex g_pingMx;
+std::vector<LivePing> g_pingList;
+std::atomic<bool> g_localPing{false};
+std::atomic<float> g_localPingX{0}, g_localPingY{0};
+bool g_midWasDown = false;
+constexpr unsigned long long kPingMs = 2600;
+
+void DrawPings(std::vector<LivePing>& list) {
+  if (list.empty()) return;
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  const float k = ds.y > 0 ? std::max(1.0f, ds.y / 1080.0f) * 1.3f : 1.3f;
+  const unsigned long long now = GetTickCount64();
+  for (const LivePing& lp : list) {
+    const float t = static_cast<float>(now - lp.start) / kPingMs;  // 0..1
+    if (t < 0 || t > 1) continue;
+    const ImVec2 c(lp.p.x * ds.x, lp.p.y * ds.y);
+    const int r = (lp.p.rgb >> 16) & 0xff, g = (lp.p.rgb >> 8) & 0xff, b = lp.p.rgb & 0xff;
+    const int a = static_cast<int>(255 * (t < 0.75f ? 1.0f : (1.0f - t) / 0.25f));
+    const ImU32 col = IM_COL32(r, g, b, a), dark = IM_COL32(0, 0, 0, a * 3 / 4);
+    if (lp.p.hasRect) {  // outline the pinged card: snaps in from a wider frame, then pulses
+      const ImVec2 p0(lp.p.rx * ds.x, lp.p.ry * ds.y), p1((lp.p.rx + lp.p.rw) * ds.x, (lp.p.ry + lp.p.rh) * ds.y);
+      const float in = t < 0.15f ? (1.0f - t / 0.15f) * 14.0f * k : 0.0f;
+      const float pulse = 0.5f + 0.5f * std::cos(t * 6.2832f * 3.0f);
+      dl->AddRect(ImVec2(p0.x - in - 2, p0.y - in - 2), ImVec2(p1.x + in + 2, p1.y + in + 2), dark, 4.0f, 0, 5.0f * k);
+      dl->AddRect(ImVec2(p0.x - in, p0.y - in), ImVec2(p1.x + in, p1.y + in), col, 4.0f, 0, (2.0f + 1.5f * pulse) * k);
+      dl->AddRectFilled(p0, p1, IM_COL32(r, g, b, static_cast<int>(a * 0.12f * pulse)), 4.0f);
+      std::string text = lp.p.name;
+      if (lp.p.label[0]) text += std::string("  ") + lp.p.label;
+      const float fs = 15.0f * k;
+      const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, text.c_str());
+      const ImVec2 tp((p0.x + p1.x) / 2 - sz.x / 2, p0.y - 8.0f * k - sz.y);
+      dl->AddRectFilled(ImVec2(tp.x - 4, tp.y - 2), ImVec2(tp.x + sz.x + 4, tp.y + sz.y + 2), IM_COL32(0, 0, 0, a * 2 / 3), 3.0f);
+      dl->AddText(ImGui::GetFont(), fs, tp, col, text.c_str());
+      continue;
+    }
+    for (int ring = 0; ring < 2; ++ring) {  // two expanding rings, the second one trailing
+      const float rt = std::fmod(t * 2.0f + ring * 0.5f, 1.0f);
+      const float rad = (8.0f + 34.0f * rt) * k;
+      const int ra = static_cast<int>(a * (1.0f - rt));
+      dl->AddCircle(c, rad, IM_COL32(r, g, b, ra), 40, 3.0f * k);
+    }
+    dl->AddCircleFilled(c, 5.0f * k, col, 20);
+    dl->AddCircle(c, 5.0f * k, dark, 20, 1.5f * k);
+    std::string text = lp.p.name;
+    if (lp.p.label[0]) text += std::string("  ") + lp.p.label;
+    const float fs = 15.0f * k;
+    const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, text.c_str());
+    const ImVec2 tp(c.x - sz.x / 2, c.y - 46.0f * k - sz.y);
+    dl->AddRectFilled(ImVec2(tp.x - 4, tp.y - 2), ImVec2(tp.x + sz.x + 4, tp.y + sz.y + 2), IM_COL32(0, 0, 0, a * 2 / 3), 3.0f);
+    dl->AddText(ImGui::GetFont(), fs, tp, col, text.c_str());
+  }
+}
+
+std::mutex g_outlineMx;
+std::vector<Outline> g_outlines;
+
+void DrawOutlines(const std::vector<Outline>& list) {
+  if (list.empty()) return;
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  const ImVec2 ds = ImGui::GetIO().DisplaySize;
+  const float k = ds.y > 0 ? std::max(1.0f, ds.y / 1080.0f) * 1.3f : 1.3f;
+  const float pulse = 0.5f + 0.5f * std::cos(static_cast<float>(GetTickCount64() % 1600) / 1600.0f * 6.2832f);
+  int stack = 0;  // several players on the same element: nested frames
+  for (size_t i = 0; i < list.size(); ++i) {
+    const Outline& o = list[i];
+    stack = (i > 0 && list[i - 1].x == o.x && list[i - 1].y == o.y) ? stack + 1 : 0;
+    const float g = (2.0f + 4.0f * stack) * k;
+    const ImVec2 p0(o.x * ds.x - g, o.y * ds.y - g), p1((o.x + o.w) * ds.x + g, (o.y + o.h) * ds.y + g);
+    const ImU32 col = IM_COL32((o.rgb >> 16) & 0xff, (o.rgb >> 8) & 0xff, o.rgb & 0xff, static_cast<int>(150 + 105 * pulse));
+    dl->AddRect(p0, p1, col, 3.0f, 0, 2.5f * k);
+  }
+}
+
 void DrawToast() {
   ImGui::SetNextWindowPos(ImVec2(12, 12));
   ImGui::SetNextWindowBgAlpha(0.6f);
@@ -506,6 +585,15 @@ void RenderFrame(IDXGISwapChain* sc) {
     log::Writef("panel %s", g_visible.load() ? "shown" : "hidden");
   }
   g_toggleWasDown = toggleDown;
+  {  // middle-click = ping (only while our panel is closed, so it never steals panel clicks)
+    const bool midDown = focused && (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+    if (midDown && !g_midWasDown && g_localInside.load() && !g_visible.load()) {
+      g_localPingX = g_localX.load();
+      g_localPingY = g_localY.load();
+      g_localPing = true;
+    }
+    g_midWasDown = midDown;
+  }
 
   const bool visible = g_visible.load();
   DrainQueue(visible);
@@ -514,7 +602,21 @@ void RenderFrame(IDXGISwapChain* sc) {
     std::lock_guard<std::mutex> lk(g_cursorMx);
     cursors = g_cursors;
   }
-  if (!visible && GetTickCount64() >= g_toastUntil && cursors.empty()) {
+  std::vector<Outline> outlines;
+  {
+    std::lock_guard<std::mutex> lk(g_outlineMx);
+    outlines = g_outlines;
+  }
+  std::vector<LivePing> pings;
+  {
+    std::lock_guard<std::mutex> lk(g_pingMx);
+    const unsigned long long now = GetTickCount64();
+    g_pingList.erase(std::remove_if(g_pingList.begin(), g_pingList.end(),
+                                    [now](const LivePing& p) { return now - p.start > kPingMs; }),
+                     g_pingList.end());
+    pings = g_pingList;
+  }
+  if (!visible && GetTickCount64() >= g_toastUntil && cursors.empty() && pings.empty() && outlines.empty()) {
     g_wantMouse = false;
     g_wantKeyboard = false;
     CaptureShot(sc);
@@ -531,6 +633,8 @@ void RenderFrame(IDXGISwapChain* sc) {
   if (visible) DrawPanel();
   else if (GetTickCount64() < g_toastUntil) DrawToast();
   DrawRemoteCursors(cursors);
+  DrawOutlines(outlines);
+  DrawPings(pings);
   ImGui::Render();
 
   ID3D11RenderTargetView* prevRtv = nullptr;
@@ -706,6 +810,32 @@ namespace goh::overlay {
 void RequestShot(const char* path) {
   std::lock_guard<std::mutex> lk(g_shotMx);
   g_shotPath = path ? path : "";
+}
+
+}  // namespace goh::overlay
+
+namespace goh::overlay {
+
+void AddPing(const Ping& p) {
+  std::lock_guard<std::mutex> lk(g_pingMx);
+  if (g_pingList.size() >= 16) g_pingList.erase(g_pingList.begin());
+  g_pingList.push_back(LivePing{p, GetTickCount64()});
+}
+
+bool TakeLocalPing(float& x, float& y) {
+  if (!g_localPing.exchange(false)) return false;
+  x = g_localPingX.load();
+  y = g_localPingY.load();
+  return true;
+}
+
+}  // namespace goh::overlay
+
+namespace goh::overlay {
+
+void SetOutlines(const Outline* list, int count) {
+  std::lock_guard<std::mutex> lk(g_outlineMx);
+  g_outlines.assign(list, list + (count > 0 ? count : 0));
 }
 
 }  // namespace goh::overlay

@@ -40,10 +40,15 @@ WHO IS WHO
 Every player has a color tied to their Steam account: their picture frame, name and cursor
 use it. On the same screen you see the others' cursors and which unit they look at.
 
+PINGS
+-----
+Middle-click a unit card, a squad or a research node: it lights up in your color for
+everyone. Middle-click empty space to mark a spot.
+
 ARMIES AND CP
 -------------
-Every army starts at 60 CP. Each "+20 CP per army" research (the Call-in Stage nodes)
-raises every army's cap by 20, up to 140. Dismissing units and researching ask for
+The team shares what one vanilla Conquest player would have: 60 CP in round 1, more with
+each Call-in Stage research (up to 500), split evenly between the players in the room. Dismissing units and researching ask for
 confirmation, because resources are shared.
 
 YOUR FILES

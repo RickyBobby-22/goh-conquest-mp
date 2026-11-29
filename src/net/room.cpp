@@ -28,6 +28,8 @@ std::string Up(std::string s) {
   return s;
 }
 
+std::deque<PingEvent> g_pings;  // pings to show, oldest first (logic thread)
+
 constexpr char kSep = '\x1f';
 constexpr size_t kChunk = 64 * 1024;  // a 1.4 MB save is ~23 chunks, paced by the outbound queue
 constexpr uint64_t kLoopbackId = 1;  // fake peer id for the in-process loopback client
@@ -283,6 +285,13 @@ void HostHandle(uint64_t from, const Parsed& p) {
     const std::string relay = Msg("PRESB", {std::to_string(slot), pr.screen, F(p, 1), F(p, 2), pr.focus});
     for (int i = 0; i < kSlots; ++i)
       if (s.slots[i].present && i != s.mySlot && i != slot) SendTo(s.slots[i].id, relay);
+  } else if (p.type == "MARK") {
+    PingEvent e{slot, F(p, 0).substr(0, 16), F(p, 3).substr(0, 64), std::strtof(F(p, 1).c_str(), nullptr),
+                 std::strtof(F(p, 2).c_str(), nullptr), F(p, 4).substr(0, 96)};
+    if (g_pings.size() < 32) g_pings.push_back(e);
+    const std::string relay = Msg("MARKB", {std::to_string(slot), e.screen, F(p, 1), F(p, 2), e.focus, e.target});
+    for (int i = 0; i < kSlots; ++i)
+      if (s.slots[i].present && i != s.mySlot && i != slot) SendTo(s.slots[i].id, relay);
   } else if (p.type == "STATUS") {
     const std::string now = F(p, 0).substr(0, 24);
     if (now == m.status) return;
@@ -372,6 +381,12 @@ void ClientHandle(State& st, const Parsed& p) {
       pr.focus = F(p, 4).substr(0, 64);
       pr.at = GetTickCount64();
     }
+  } else if (p.type == "MARKB") {
+    const long long slot = N(p, 0);
+    if (real && slot >= 0 && slot < kSlots && g_pings.size() < 32)
+      g_pings.push_back(PingEvent{static_cast<int>(slot), F(p, 1).substr(0, 16), F(p, 4).substr(0, 64),
+                                  std::strtof(F(p, 2).c_str(), nullptr), std::strtof(F(p, 3).c_str(), nullptr),
+                                  F(p, 5).substr(0, 96)});
   } else if (p.type == "ROSTER") {
     for (int i = 0; i < kSlots; ++i) {
       Member& m = st.slots[i];
@@ -535,6 +550,31 @@ void SetReady(bool ready) {
 
 void LoopbackReady(bool ready) {
   if (lbActive) fromLoopback.push_back(Msg("READY", {ready ? "1" : "0"}));
+}
+
+void SendPing(const std::string& screen, float x, float y, const std::string& focus, const std::string& target) {
+  if (s.role == Role::None || s.mySlot < 0) return;
+  char xs[16], ys[16];
+  std::snprintf(xs, sizeof(xs), "%.3f", x);
+  std::snprintf(ys, sizeof(ys), "%.3f", y);
+  if (g_pings.size() < 32) g_pings.push_back(PingEvent{s.mySlot, screen, focus, x, y, target});
+  if (s.role == Role::Host) BroadcastToClients(Msg("MARKB", {std::to_string(s.mySlot), screen, xs, ys, focus, target}));
+  else if (s.host != kFakeHostId) ClientSend(Msg("MARK", {screen, xs, ys, focus, target}));
+}
+
+bool TakePing(PingEvent& out) {
+  if (g_pings.empty()) return false;
+  out = g_pings.front();
+  g_pings.pop_front();
+  return true;
+}
+
+void LoopbackPing(const std::string& screen, float x, float y, const std::string& focus, const std::string& target) {
+  if (!lbActive) return;
+  char xs[16], ys[16];
+  std::snprintf(xs, sizeof(xs), "%.3f", x);
+  std::snprintf(ys, sizeof(ys), "%.3f", y);
+  fromLoopback.push_back(Msg("MARK", {screen, xs, ys, focus, target}));
 }
 
 void LoopbackPresence(const std::string& screen, float x, float y, const std::string& focus) {

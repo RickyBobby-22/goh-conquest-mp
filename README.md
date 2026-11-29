@@ -15,7 +15,8 @@ Co-op Conquest for **Call to Arms - Gates of Hell: Ostfront**. Up to 4 players p
 - **Colors that stick.** Each Steam account always gets the same color, so after a few sessions you know who's who at a glance.
 - **Pick the battle together.** Anyone can open SELECT CAMPAIGN and choose the next battle on the Operation Map.
 - **The host starts when everyone's ready.** START stays greyed until every friend has pressed READY. Battles always run in Cooperative mode.
-- **Army caps.** Every army starts at 60 CP. The "Call-in Stage" research becomes "+20 CP for every army", up to 140.
+- **Pings.** Middle-click a unit card, a squad or a research node, and it lights up in your color on everyone's screen. Middle-click empty space to mark a spot. While a friend is in the research tree, the RESEARCH TREE button glows in their color.
+- **Balanced CP.** The team gets what one vanilla Conquest player would have (60 CP in round 1, more with each "Call-in Stage" research, up to 500), split evenly between the players. More players means less CP each.
 - **After the battle**, everyone's game loads the updated campaign and returns to the prep screen by itself.
 
 <p>

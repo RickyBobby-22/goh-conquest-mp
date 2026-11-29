@@ -29,6 +29,10 @@
 | H→C | ROSTER | for each slot: steamid, name, ready; then 4 status fields (0.15+, older clients ignore them) | after any change |
 | C→H | READY | 0/1 | ready toggle |
 | C→H | STATUS | JOINING (host-set at HELLO), DOWNLOAD 0/25/50/75%, LOADING, PLANNING, IN BATTLE | when it changes (0.15+; older hosts ignore it). READY/INTENT from an older client count as PLANNING |
+| C→H | PRES | screen, cursor x, y (fractions of the window, -1 = outside), focused unit | on change, max 10/s, 2 s keep-alive (0.15.4+) |
+| H→C | PRESB | slot + the PRES fields; the host relays every friend's PRES and sends its own | same |
+| C→H | MARK | ping: screen, x, y, label, target ("U:<unit>", "V:<squad #>", "A:<squad #>", "R:<research key>", or empty = a spot) | on middle-click (0.16+) |
+| H→C | MARKB | slot + the MARK fields; receivers outline their own copy of the target, else a ring at x, y (or a feed line when the target isn't on their screen) | relayed |
 | C→H | INTENT | intent line (same format as intents.txt) | a client wants to buy/stage/sell/... |
 | H→C | APPLIED | seq, actor slot, intent line, result, state checksum | the host applied an action (its own or a client's) |
 | C→H | RESYNC | last good seq | the client's checksum didn't match |

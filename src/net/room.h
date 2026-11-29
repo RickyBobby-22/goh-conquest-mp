@@ -54,6 +54,16 @@ const Presence& PresenceOf(int slot);
 // Rate-limited inside (changes at most 10 per second, a keep-alive every 2 s).
 void SetMyPresence(const std::string& screen, float x, float y, const std::string& focus);
 
+// Pings (0.15.6+): a player marks a spot on their screen for everyone on the same screen.
+struct PingEvent {
+  int slot = -1;
+  std::string screen, focus;
+  float x = 0, y = 0;
+  std::string target;  // what was pinged: "U:<unit>", "V:<squad #>", "A:<squad #>", "R:<research key>", or empty
+};
+void SendPing(const std::string& screen, float x, float y, const std::string& focus, const std::string& target);  // also queued locally
+bool TakePing(PingEvent& out);  // next ping to show (own ones included), logic thread
+
 // ---- both ----
 void SetReady(bool ready);
 void Tick();  // pumps Steam messages + loopback, call every logic tick
@@ -65,6 +75,7 @@ void StartLoopbackClient();
 void LoopbackReady(bool ready);
 // Dev: the loopback client reports presence (screen, cursor fraction, focus) like a real friend.
 void LoopbackPresence(const std::string& screen, float x, float y, const std::string& focus);
+void LoopbackPing(const std::string& screen, float x, float y, const std::string& focus, const std::string& target);
 // The opposite: this game joins a fake in-process host that serves saveBytes and echoes every
 // forwarded action back as APPLIED. Tests the whole client side solo.
 void StartFakeHost(const std::string& campaign, std::string saveBytes);
