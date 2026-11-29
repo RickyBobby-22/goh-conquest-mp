@@ -21,6 +21,7 @@ struct Member {
 
 Role GetRole();
 const Member& Slot(int i);
+void DemoNames(bool on);  // dev: Slot() reports made-up names (screenshots)
 int MySlot();
 uint64_t HostId();
 std::string StatusLine();  // short human-readable state for the UI
@@ -62,6 +63,8 @@ void Tick();  // pumps Steam messages + loopback, call every logic tick
 void StartLoopbackClient();
 // The loopback client toggles READY (tests START gating solo).
 void LoopbackReady(bool ready);
+// Dev: the loopback client reports presence (screen, cursor fraction, focus) like a real friend.
+void LoopbackPresence(const std::string& screen, float x, float y, const std::string& focus);
 // The opposite: this game joins a fake in-process host that serves saveBytes and echoes every
 // forwarded action back as APPLIED. Tests the whole client side solo.
 void StartFakeHost(const std::string& campaign, std::string saveBytes);

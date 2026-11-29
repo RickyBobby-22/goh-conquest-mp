@@ -65,6 +65,9 @@ Result Check() {
   unsigned long long size = 0;
   std::string sha = Sha256File(exe.wstring(), size);
   log::Writef("exe size %llu, sha256 %s", size, sha.empty() ? "(failed)" : sha.c_str());
+#ifdef GOH_FAKE_PATCH_DAY
+  sha = "0000FAKEPATCHDAY";  // dev test build: behave as if the game was updated
+#endif
   if (size != kTargetSize || sha != kTargetSha256) {
     return {false,
             std::string("game build mismatch: this goh_coop build targets ") + kTargetBuild +

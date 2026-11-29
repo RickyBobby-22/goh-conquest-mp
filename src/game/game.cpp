@@ -835,6 +835,7 @@ void CoopUiBind(uintptr_t page, uintptr_t view) {
 
 bool OverwriteGameString(uintptr_t str, const std::string& text);  // (army caps section)
 int g_dbgOff = 0;  // test switches (cmd "dbgoff N"): 1 tab avatar picture, 2 row avatar, 4 tooltips, 8 tab mouse flags, 16 research labels
+bool g_demoPics = false;  // dev "demonames 1": no real Steam pictures (public screenshots)
 
 // Tooltip text offset inside a widget, found once from our army button's layout hint.
 int g_hintOff = -1;
@@ -858,7 +859,7 @@ void SetTooltip(uintptr_t w, const std::string& text) {
 // Army tab i: the player's Steam avatar on the tab, their name in its tooltip.
 void UpdateArmyTab(int i, const CoopPlayer& p) {
   uintptr_t pic = g_cui.tabPics[i], btn = g_cui.tabButtons[i];
-  const uint64_t id = p.present ? p.steamId : 0;
+  const uint64_t id = p.present ? (g_demoPics ? 1ull : p.steamId) : 0;  // demo: Steam's neutral picture
   const std::string tip = p.present ? Upper(p.name) : std::string("Open slot");
   SetTooltip(btn, tip);
   SetTooltip(ReadOr<uintptr_t>(btn + 0x148, 0), tip);  // the picture radio button takes the hover
@@ -960,6 +961,8 @@ std::string LocalFocus() {
 }
 
 // Sends this game's presence and turns the others' into cursors on the same screen.
+bool g_fakePres = false;  // dev "fakepres 1": the loopback friend circles its cursor on our screen
+
 void PresenceTick() {
   static bool hadCursors = false;
   if (room::GetRole() == room::Role::None) {
@@ -971,6 +974,10 @@ void PresenceTick() {
   const bool inside = overlay::LocalCursor(x, y);
   const std::string screen = LocalScreen();
   room::SetMyPresence(screen, inside ? x : -1.f, inside ? y : -1.f, LocalFocus());
+  if (g_fakePres && (g_logicTicks.load() % 6) == 0) {
+    const float t = static_cast<float>(GetTickCount64() % 8000) / 8000.0f * 6.2832f;
+    room::LoopbackPresence(screen, 0.45f + 0.2f * std::cos(t), 0.45f + 0.2f * std::sin(t), "Panzer IV Ausf. H");
+  }
   if ((g_logicTicks.load() % 3) != 0) return;
   overlay::RemoteCursor list[4];
   int n = 0;
@@ -1084,18 +1091,25 @@ void CoopUiRefresh() {
       std::snprintf(info, sizeof(info), "%.0f/%d CP   %d squad%s", used, cap, squads, squads == 1 ? "" : "s");
     }
     SetIfChanged(9 + 4 * i, g_cui.name[i], name);
-    SetRowAvatar(i, p.present ? p.steamId : 0);
+    SetRowAvatar(i, p.present ? (g_demoPics ? 1ull : p.steamId) : 0);
     // Player color ring: eProgressBar fill color at +0x1b0 (ARGB; the layout string is RRGGBBAA).
     if (uintptr_t ring = g_cui.rings[i]) {
       const uint32_t argb = p.present ? (0xff000000u | PlayerRgb(i)) : 0u;
       if (ReadOr<uint32_t>(ring + 0x1b0, 0) != argb) *reinterpret_cast<uint32_t*>(ring + 0x1b0) = argb;
     }
     std::string infoLine = info;
-    if (p.present && i != me) {  // presence: where they are and what they look at
+    if (p.present && i != me) {  // presence replaces the squad count: where they are, what they look at
       const room::Presence& pr = room::PresenceOf(i);
       if (pr.at && GetTickCount64() - pr.at < 10000) {
-        if (pr.screen == "RESEARCH") infoLine += "   RESEARCH";
-        if (!pr.focus.empty()) infoLine += "   " + Clip(UnitDisplayName(pr.focus), 18);
+        std::string extra;
+        if (!pr.focus.empty()) extra = UnitDisplayName(pr.focus);
+        else if (pr.screen == "RESEARCH") extra = "in Research";
+        else if (pr.screen == "MENU") extra = "in the menus";
+        if (!extra.empty()) {
+          char cp[32];
+          std::snprintf(cp, sizeof(cp), "%.0f/%d CP   ", used, cap);
+          infoLine = cp + Clip(extra, 16);
+        }
       }
     }
     SetIfChanged(10 + 4 * i, g_cui.info[i], infoLine);
@@ -1234,6 +1248,8 @@ void __fastcall HkMpBind(uintptr_t page) {
               (void*)listener);
   if (btn && listener && g.subscribe && cls.find("Button") != std::string::npos)
     g.subscribe(btn, listener, off::kEventClick, off::kCodeConquestMp);
+  // The layout ships it hidden, so a switched-off DLL (game patch day) leaves no dead button.
+  if (btn && g.setVisible && cls.find("Button") != std::string::npos) g.setVisible(btn, true);
 }
 
 void __fastcall HkMpEvent(uintptr_t listener, uintptr_t event) {
@@ -2486,6 +2502,12 @@ void TestChannel() {
       dump("tabbtn", g_cui.tabButtons[0]);
       dump("tabradio", ReadOr<uintptr_t>(g_cui.tabButtons[0] + 0x148, 0));
       dump("tabpic", g_cui.tabPics[0]);
+    }
+    else if (cmd.rfind("fakepres ", 0) == 0) g_fakePres = cmd[9] == '1';
+    else if (cmd.rfind("demonames ", 0) == 0) {  // made-up names, no Steam pictures (public screenshots)
+      const bool on = cmd[10] == '1';
+      room::DemoNames(on);
+      g_demoPics = on;
     }
     else if (cmd == "findring") {  // where a BackgroundPanel keeps backgroundColor="FF5A3C1E"
       uintptr_t view = CurrentView();

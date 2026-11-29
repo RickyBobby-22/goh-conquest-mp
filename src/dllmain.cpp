@@ -48,7 +48,7 @@ void PatchDayNotice(const goh::version::Result& guard) {
               L"Conquest MP is switched off for now.\n\n"
               L"This version of the mod was made for game version " TEXT(GOH_TARGET_BUILD_W)
               L", and the game has been updated since. The game runs normally without the mod.\n\n"
-              L"Get the Conquest MP update for this game version, then run its installer again.",
+              L"When a Conquest MP update for this game version is out, run goh_coop_setup.exe again. It downloads the newest version by itself.",
               L"Conquest MP (goh_coop)", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
 }
 

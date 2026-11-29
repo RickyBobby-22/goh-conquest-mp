@@ -32,7 +32,7 @@ bool LocalCursor(float& x, float& y);
 
 namespace goh::overlay {
 
-// Dev aid: saves the next presented frame (the game's back buffer, before our overlay draws) as a
+// Dev aid: saves the next presented frame (the game's back buffer, with our overlay) as a
 // 32-bit BMP at `path`. Any thread; the render thread writes it on its next Present.
 void RequestShot(const char* path);
 

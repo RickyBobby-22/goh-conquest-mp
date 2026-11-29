@@ -1,4 +1,5 @@
 														<StaticText id="goh_stage_owner">
+															<Visible value="false"/>
 															<Insets right="10"/>
 															<TextStyle value="e(shadow)f(anka)c(dcae65)s(18)"/>
 														</StaticText>

@@ -1,5 +1,6 @@
 				<!-- goh_coop: COMMANDERS tile (Conquest MP) -->
 				<DockPanel id="goh_commanders" placement="left" vgap="2">
+					<Visible value="false"/>
 					<MinSize x="340"/>
 					<MaxSize x="340"/>
 					<Insets right="5"/>

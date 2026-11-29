@@ -12,7 +12,9 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -319,12 +321,15 @@ void DrawRemoteCursors(const std::vector<RemoteCursor>& list) {
     const ImVec2 p(c.x * ds.x, c.y * ds.y);
     const ImU32 col = IM_COL32((c.rgb >> 16) & 0xff, (c.rgb >> 8) & 0xff, c.rgb & 0xff, 255);
     const ImU32 dark = IM_COL32(0, 0, 0, 200);
-    const ImVec2 a = p, b(p.x, p.y + 20), t(p.x + 14, p.y + 15);
+    const float k = ds.y > 0 ? std::max(1.0f, ds.y / 1080.0f) * 1.3f : 1.3f;  // readable at 1440p+
+    const ImVec2 a = p, b(p.x, p.y + 20 * k), t(p.x + 14 * k, p.y + 15 * k);
     dl->AddTriangleFilled(a, b, t, col);
-    dl->AddTriangle(a, b, t, dark, 1.5f);
-    const ImVec2 lp(p.x + 14, p.y + 16);
-    dl->AddText(ImVec2(lp.x + 1, lp.y + 1), dark, c.name);
-    dl->AddText(lp, col, c.name);
+    dl->AddTriangle(a, b, t, dark, 1.5f * k);
+    const float fs = 15.0f * k;
+    const ImVec2 lp(p.x + 14 * k, p.y + 16 * k);
+    const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, c.name);
+    dl->AddRectFilled(ImVec2(lp.x - 3, lp.y - 1), ImVec2(lp.x + sz.x + 3, lp.y + sz.y + 1), IM_COL32(0, 0, 0, 150), 3.0f);
+    dl->AddText(ImGui::GetFont(), fs, lp, col, c.name);
   }
 }
 
@@ -480,7 +485,6 @@ void RenderFrame(IDXGISwapChain* sc) {
   g_renderThread = GetCurrentThreadId();
   ++g_frames;
   game::Tick();
-  CaptureShot(sc);
 
   const bool focused = GetForegroundWindow() == GetAncestor(g_hwnd, GA_ROOT);
   {
@@ -513,6 +517,7 @@ void RenderFrame(IDXGISwapChain* sc) {
   if (!visible && GetTickCount64() >= g_toastUntil && cursors.empty()) {
     g_wantMouse = false;
     g_wantKeyboard = false;
+    CaptureShot(sc);
     return;
   }
   if (!g_rtv && !CreateRenderTarget()) return;
@@ -539,6 +544,7 @@ void RenderFrame(IDXGISwapChain* sc) {
 
   g_wantMouse = visible && io.WantCaptureMouse;
   g_wantKeyboard = visible && io.WantCaptureKeyboard;
+  CaptureShot(sc);  // after our overlay, so shots show cursors and the panel
 }
 
 // No C++ objects with destructors here, so SEH is allowed.

@@ -1,5 +1,6 @@
 #include "net/room.h"
 
+#include <cctype>
 #include <algorithm>
 #include <cstdio>
 #include <windows.h>
@@ -20,6 +21,12 @@ std::function<void(uint64_t, int, const std::string&, int, uint64_t)> onApplied;
 std::function<void(const std::string&)> feed;
 
 namespace {
+
+// Feed lines show player names in capitals, like the game-side lines.
+std::string Up(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return s;
+}
 
 constexpr char kSep = '\x1f';
 constexpr size_t kChunk = 64 * 1024;  // a 1.4 MB save is ~23 chunks, paced by the outbound queue
@@ -253,7 +260,7 @@ void HostHandle(uint64_t from, const Parsed& p) {
     SendBaseAndLog(from);
     BroadcastToClients(RosterMsg());
     UpdatePresence();
-    if (feed) feed(m.name + " joined the room");
+    if (feed) feed(Up(m.name) + " joined the room");
     return;
   }
   if (slot < 0) return;  // not a member
@@ -262,7 +269,7 @@ void HostHandle(uint64_t from, const Parsed& p) {
     m.ready = N(p, 0) != 0;
     if (m.status != "IN BATTLE") m.status = "PLANNING";  // older clients never send STATUS
     BroadcastToClients(RosterMsg());
-    if (feed) feed(m.name + (m.ready ? " is ready" : " is no longer ready"));
+    if (feed) feed(Up(m.name) + (m.ready ? " is ready" : " is no longer ready"));
   } else if (p.type == "INTENT") {
     if (m.status != "PLANNING") { m.status = "PLANNING"; BroadcastToClients(RosterMsg()); }
     if (applyRemoteIntent) applyRemoteIntent(slot, F(p, 0));
@@ -286,10 +293,10 @@ void HostHandle(uint64_t from, const Parsed& p) {
     if (!newPhase) return;
     log::Writef("room: %s is %s", m.name.c_str(), now.c_str());
     if (!feed) return;
-    if (now.rfind("DOWNLOAD", 0) == 0) feed(m.name + " is downloading the campaign");
-    else if (now == "LOADING") feed(m.name + " is loading the campaign");
-    else if (now == "PLANNING") feed(m.name + " is on the prep screen");
-    else if (now == "IN BATTLE") feed(m.name + " is in the battle");
+    if (now.rfind("DOWNLOAD", 0) == 0) feed(Up(m.name) + " is downloading the campaign");
+    else if (now == "LOADING") feed(Up(m.name) + " is loading the campaign");
+    else if (now == "PLANNING") feed(Up(m.name) + " is on the prep screen");
+    else if (now == "IN BATTLE") feed(Up(m.name) + " is in the battle");
   } else if (p.type == "RESYNC") {
     log::Writef("room: %s asked for a resync", m.name.c_str());
     SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
@@ -297,7 +304,7 @@ void HostHandle(uint64_t from, const Parsed& p) {
     SendBaseAndLog(from);
   } else if (p.type == "BYE") {
     log::Writef("room: %s left", m.name.c_str());
-    if (feed) feed(m.name + " left the room");
+    if (feed) feed(Up(m.name) + " left the room");
     m = Member{};
     s.pres[slot] = Presence{};
     g_outbox.erase(from);
@@ -389,9 +396,19 @@ void ClientHandle(State& st, const Parsed& p) {
 }  // namespace
 
 Role GetRole() { return s.role; }
+bool g_demoNames = false;
+void DemoNames(bool on) { g_demoNames = on; }
+
 const Member& Slot(int i) {
   static Member none;
-  return (i >= 0 && i < kSlots) ? s.slots[i] : none;
+  if (i < 0 || i >= kSlots) return none;
+  if (!g_demoNames || !s.slots[i].present) return s.slots[i];
+  // Dev "demonames 1": made-up names for public screenshots (no real Steam names).
+  static const char* const kDemo[kSlots] = {"Steiner", "Winterfox", "Kovac", "Harlan"};
+  static Member demo[kSlots];
+  demo[i] = s.slots[i];
+  demo[i].name = kDemo[i];
+  return demo[i];
 }
 int MySlot() { return s.mySlot; }
 uint64_t HostId() { return s.host; }
@@ -520,6 +537,14 @@ void LoopbackReady(bool ready) {
   if (lbActive) fromLoopback.push_back(Msg("READY", {ready ? "1" : "0"}));
 }
 
+void LoopbackPresence(const std::string& screen, float x, float y, const std::string& focus) {
+  if (!lbActive) return;
+  char xs[16], ys[16];
+  std::snprintf(xs, sizeof(xs), "%.3f", x);
+  std::snprintf(ys, sizeof(ys), "%.3f", y);
+  fromLoopback.push_back(Msg("PRES", {screen, xs, ys, focus}));
+}
+
 void StartLoopbackClient() {
   if (s.role != Role::Host) {
     log::Write("loopback: not hosting");
@@ -529,7 +554,7 @@ void StartLoopbackClient() {
   lb.host = s.host;
   lb.joining = true;
   lbActive = true;
-  fromLoopback.push_back(Msg("HELLO", {std::to_string(kProtocol), version::kTargetBuild, "0.8", "LOOPBACK"}));
+  fromLoopback.push_back(Msg("HELLO", {std::to_string(kProtocol), version::kTargetBuild, "0.8", g_demoNames ? "Winterfox" : "LOOPBACK"}));
   log::Write("loopback: fake client says HELLO");
 }
 
@@ -631,7 +656,7 @@ void Tick() {
       Member& m = s.slots[i];
       if (i == s.mySlot || !m.present || m.id == kLoopbackId || !s.heard[i] || now - s.heard[i] < kTimeoutMs) continue;
       log::Writef("room: %s timed out", m.name.c_str());
-      if (feed) feed(m.name + " lost connection");
+      if (feed) feed(Up(m.name) + " lost connection");
       g_outbox.erase(m.id);
       steam::Close(m.id);
       m = Member{};

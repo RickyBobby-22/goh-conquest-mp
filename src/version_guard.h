@@ -2,7 +2,7 @@
 #include <string>
 
 // Mod version (shown in the log and by the installer) and the game version shown to players.
-#define GOH_COOP_VERSION "0.15.4"
+#define GOH_COOP_VERSION "0.15.5"
 #define GOH_TARGET_BUILD_W "1.0.6.9"  // must match kTargetBuild below
 
 namespace goh::version {
