@@ -192,6 +192,7 @@ struct Resolved {
   uintptr_t pageVtable = 0, viewVtable = 0, inspectorVtable = 0;
   uintptr_t logicTick = 0;          // FUN_1406b2b90: SteamAPI_RunCallbacks + cmSteamProcessCallbacks, once per frame
   ViewStageFn viewStage = nullptr;  // FUN_14010df50
+  void(__fastcall* saveCampaign)(uintptr_t view) = nullptr;  // SV1: FUN_140112400, what the Save button does
   uintptr_t opChannel = 0, opVtable = 0;
   OpInitFn opInit = nullptr;
   SubscribeFn subscribe = nullptr;  // FUN_140aa4240 (1.0.6.7)
@@ -619,6 +620,7 @@ struct CoopPlayer {
   std::string name;
   uint64_t steamId = 0;
   bool ready = false;
+  std::string status;
 };
 
 struct CoopUi {
@@ -628,6 +630,8 @@ struct CoopUi {
   uintptr_t army[4] = {}, name[4] = {}, info[4] = {}, state[4] = {};  // tile rows, player i = stage i+1
   uintptr_t tabButtons[4] = {};  // eDraggableTabButton of stage1..stage4 (tab entry +0x40)
   uintptr_t tabPics[4] = {};     // its spare ePictureDialog (+0x158): the player's Steam avatar
+  uintptr_t rowPics[4] = {};     // goh_cmd_N_pic: Steam avatar on each COMMANDERS row
+  int rowPicTries[4] = {};
   uint64_t tabAvatarId[4] = {};  // SteamID currently shown
   int tabAvatarTries[4] = {};    // re-applies left (the image arrives asynchronously)
   uintptr_t invite = 0;          // INVITE (host only)
@@ -727,11 +731,15 @@ void CoopUiBind(uintptr_t page, uintptr_t view) {
   for (int i = 0; i < 4; ++i) {
     char id[32];
     std::snprintf(id, sizeof(id), "goh_cmd_%d_army", i + 1);
-    if (uintptr_t b = FindChild(view, id); b && mem::ClassNameOf(b).find("eAvatarView") != std::string::npos && g.subscribe) {
+    if (uintptr_t b = FindChild(view, id); b && g.subscribe &&
+        (mem::ClassNameOf(b).find("eAvatarView") != std::string::npos || mem::ClassNameOf(b).find("eFrameButton") != std::string::npos)) {
       *reinterpret_cast<uint8_t*>(b + off::kButtonFlags) = ReadOr<uint8_t>(b + off::kButtonFlags, 0) | 1;
       g.subscribe(b, view, off::kEventClick, off::kCodeArmy1 + i);
       g_cui.army[i] = b;
     }
+    std::snprintf(id, sizeof(id), "goh_cmd_%d_pic", i + 1);
+    if (uintptr_t pic = FindChild(view, id); pic && mem::ClassNameOf(pic).find("ePictureDialog") != std::string::npos)
+      g_cui.rowPics[i] = pic;
     std::snprintf(id, sizeof(id), "goh_cmd_%d_name", i + 1);
     g_cui.name[i] = BindText(view, id);
     std::snprintf(id, sizeof(id), "goh_cmd_%d_info", i + 1);
@@ -815,6 +823,7 @@ void CoopUiBind(uintptr_t page, uintptr_t view) {
 }
 
 bool OverwriteGameString(uintptr_t str, const std::string& text);  // (army caps section)
+int g_dbgOff = 0;  // test switches (cmd "dbgoff N"): 1 tab avatar picture, 2 row avatar, 4 tooltips, 8 tab mouse flags, 16 research labels
 
 // Tooltip text offset inside a widget, found once from our army button's layout hint.
 int g_hintOff = -1;
@@ -832,7 +841,7 @@ void FindHintOffset(uintptr_t w) {
 }
 
 void SetTooltip(uintptr_t w, const std::string& text) {
-  if (w && g_hintOff >= 0) OverwriteGameString(w + g_hintOff, Clip(text, 15));
+  if (w && g_hintOff >= 0 && !(g_dbgOff & 4)) OverwriteGameString(w + g_hintOff, Clip(text, 15));
 }
 
 // Army tab i: the player's Steam avatar on the tab, their name in its tooltip.
@@ -849,10 +858,10 @@ void UpdateArmyTab(int i, const CoopPlayer& p) {
     g_cui.tabAvatarTries[i] = 12;
     if (id) steam::RequestUserInfo(id);
     if (g.setVisible) g.setVisible(pic, id != 0);
-    *reinterpret_cast<uint32_t*>(pic + 0x48) |= 0x40;  // take the mouse so hovering the avatar shows the tooltip
-    *reinterpret_cast<uint16_t*>(pic + 0x4c) |= 0x06;  // (same bits as the badge button next to it)
+    if (!(g_dbgOff & 8)) *reinterpret_cast<uint32_t*>(pic + 0x48) |= 0x40;  // take the mouse so hovering the avatar shows the tooltip
+    if (!(g_dbgOff & 8)) *reinterpret_cast<uint16_t*>(pic + 0x4c) |= 0x06;  // (same bits as the badge button next to it)
   }
-  if (!id || g_cui.tabAvatarTries[i] <= 0 || (g_logicTicks.load() % 60) >= 10) return;
+  if (!id || (g_dbgOff & 1) || g_cui.tabAvatarTries[i] <= 0 || (g_logicTicks.load() % 60) >= 10) return;
   --g_cui.tabAvatarTries[i];
   uintptr_t tex = g.avatarTex(&id, 0);
   g.setPicture(pic + 0x148, 0, tex);
@@ -865,15 +874,25 @@ void UpdateArmyTab(int i, const CoopPlayer& p) {
   }
 }
 
-// COMMANDERS row avatar (an eAvatarView from the layout): Steam id at +0x1a0, then its own
-// refresh (vt+0x228 = request user info + load, re-loads when Steam delivers the image).
+// COMMANDERS row avatar: a plain PictureDialog from the layout, filled the same way as the army
+// tabs. (The game's own AvatarView widget crashed the page teardown, see 0.15.1.)
 void SetRowAvatar(int i, uint64_t id) {
-  uintptr_t w = g_cui.army[i];
-  if (!w || g_rowAvatarId[i] == id) return;
-  g_rowAvatarId[i] = id;
-  *reinterpret_cast<uint64_t*>(w + 0x1a0) = id;
-  using VoidFn = void(__fastcall*)(uintptr_t);
-  reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(w, 0) + 0x228, 0))(w);
+  uintptr_t pic = g_cui.rowPics[i];
+  if (!pic || (g_dbgOff & 2) || !g.avatarTex || !g.setPicture) return;
+  if (g_rowAvatarId[i] != id) {
+    g_rowAvatarId[i] = id;
+    g_cui.rowPicTries[i] = 12;
+    if (id) steam::RequestUserInfo(id);
+    if (g.setVisible) g.setVisible(pic, id != 0);
+  }
+  if (!id || g_cui.rowPicTries[i] <= 0 || (g_logicTicks.load() % 60) >= 10) return;
+  --g_cui.rowPicTries[i];  // re-applied a few times while Steam downloads the image
+  uintptr_t tex = g.avatarTex(&id, 0);
+  g.setPicture(pic + 0x148, 0, tex);
+  if (tex) {  // drop our reference (the picture holds its own), never the last one
+    volatile LONG* refs = reinterpret_cast<volatile LONG*>(tex + 8);
+    if (*refs > 1) InterlockedDecrement(refs);
+  }
 }
 
 void CoopUiRefresh() {
@@ -909,6 +928,7 @@ void CoopUiRefresh() {
       const char* tag = (i == me && i != 0) ? "YOU   " : "";  // the host is always army I
       std::snprintf(info, sizeof(info), "%s%.0f/%d CP   %d squad%s", tag, used, cap, squads, squads == 1 ? "" : "s");
       state = p.ready ? "READY" : "PLANNING";
+      if (!p.status.empty() && p.status != "PLANNING" && !p.ready) state = p.status;  // JOINING, DOWNLOAD n%, LOADING, IN BATTLE
     } else {
       name = std::string(Roman(i + 1)) + "  Open slot";
       std::snprintf(info, sizeof(info), "%.0f/%d CP   %d squad%s", used, cap, squads, squads == 1 ? "" : "s");
@@ -1828,7 +1848,7 @@ void ResearchLabelsTick() {
   static int shownMp = -1;
   static uintptr_t forTree = 0;
   const int mp = g_conquestMp ? 1 : 0;
-  if (!g_researchTree || (shownMp == mp && forTree == g_researchTree)) return;
+  if (!g_researchTree || (g_dbgOff & 16) || (shownMp == mp && forTree == g_researchTree)) return;
   if (mem::ClassNameOf(g_researchTree).find("eGUI_CampaignResearchTree") == std::string::npos) {
     g_researchTree = 0;
     return;
@@ -2134,6 +2154,8 @@ void TestChannel() {
     }
     else if (cmd == "openmirror") log::Writef("cmd: open mirror -> %d", OpenMirrorCampaign() ? 1 : 0);
     else if (cmd == "invite") room::OpenInviteDialog();
+    else if (cmd == "leave") Navigate("page_main", 0x2005);  // close the Conquest page like the mirror reload does
+    else if (cmd.rfind("dbgoff ", 0) == 0) { g_dbgOff = std::atoi(cmd.c_str() + 7); log::Writef("cmd: dbgoff %d", g_dbgOff); }
     else if (cmd.rfind("join ", 0) == 0) room::Join(std::strtoull(cmd.c_str() + 5, nullptr, 10));
     else if (cmd == "leave") room::Leave();
     else if (cmd == "close") room::HostClose();
@@ -2275,11 +2297,16 @@ void NetTick() {
       g_room[i].name = m.name;
       g_room[i].steamId = m.id;
       g_room[i].ready = m.ready;
+      g_room[i].status = m.status;
     }
 
   const uintptr_t view = CurrentView();
-  const std::string campaign = view ? CampaignName(view) : std::string();
+  std::string campaign = view ? CampaignName(view) : std::string();
   g_clientMirror = view && room::GetRole() == room::Role::Client && campaign == mirror::kMirrorName;
+  if (room::GetRole() == room::Role::Client) {  // tell the host what we are doing (deduplicated)
+    if (g_lastGame) room::SetMyStatus("IN BATTLE");
+    else if (g_clientMirror && g_reopenMirror == 0) room::SetMyStatus("PLANNING");
+  }
 
   if (g_reopenMirror == 1) {  // outside the network callback, on a clean tick
     const uint64_t now = GetTickCount64();
@@ -2334,17 +2361,37 @@ void NetTick() {
     g_hostView = 0;
     return;
   }
-  if (g_conquestMp && view && view != g_hostView && room::GetRole() != room::Role::Client) {
+  // A brand-new campaign has no .sav yet (the game only writes one at the first battle, and its
+  // Save button stays greyed), so the host saves it once through the game's own Save path.
+  static uint64_t hostRetryUntil = 0;  // after that save: keep looking for the file a few seconds
+  const bool retry = hostRetryUntil && view == g_hostView &&
+                     room::GetRole() == room::Role::None && (g_logicTicks.load() % 30) == 0;
+  if (g_conquestMp && view && (view != g_hostView || retry) && room::GetRole() != room::Role::Client) {
+    const bool first = view != g_hostView;
     g_hostView = view;
-    if (campaign.empty() || campaign == mirror::kMirrorName) {
+    if (campaign == mirror::kMirrorName) {
       log::Writef("net: not hosting (campaign '%s')", campaign.c_str());
       return;
     }
     std::string bytes;
-    if (!mirror::ReadAll(CampaignDir() / (LowerAscii(campaign) + ".sav"), bytes)) {
+    bool have = !campaign.empty() && mirror::ReadAll(CampaignDir() / (LowerAscii(campaign) + ".sav"), bytes);
+    if (!have && first && g.saveCampaign) {
+      log::Write("net: campaign has no save file yet: saving it so friends can join");
+      g.saveCampaign(view);
+      hostRetryUntil = GetTickCount64() + 10000;
+      const std::string name = CampaignName(view);
+      have = !name.empty() && mirror::ReadAll(CampaignDir() / (LowerAscii(name) + ".sav"), bytes);
+      log::Writef("net: saved campaign '%s': %s", name.c_str(), have ? "file found" : "file not there yet");
+      if (have) campaign = name;
+    }
+    if (!have) {
+      if (hostRetryUntil && GetTickCount64() < hostRetryUntil) return;  // still waiting for the file
+      hostRetryUntil = 0;
+      log::Writef("net: not hosting (campaign '%s', no save file)", campaign.c_str());
       CoopFeed("Save this campaign once so friends can join");
       return;
     }
+    hostRetryUntil = 0;
     g_battleLobby = 0;  // back on the prep screen: that battle is over
     room::HostOpen(campaign, std::move(bytes));
   }
@@ -2564,6 +2611,10 @@ bool Resolve() {
       "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 30 48 8b f2 48 8b d9 48 8b ce 41 8b d0 41 8b f8 e8 ?? ?? ?? ?? 84 c0 "
       "75 ?? e8"));
   report("View::StageSquad", reinterpret_cast<uintptr_t>(g.viewStage), false);
+  // SV1: save the open campaign (the prep page's Save/YES path): save info at view+0x1d8, then reset the dirty hash.
+  g.saveCampaign = reinterpret_cast<decltype(g.saveCampaign)>(mem::FindUnique(
+      "48 89 5c 24 08 57 48 83 ec 50 48 8b f9 e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b c8 4c 8d 87 d8 01 00 00 45 33 c9 48 8d 54 24 20 e8"));
+  report("View::SaveCampaign", reinterpret_cast<uintptr_t>(g.saveCampaign), false);
 
   // UI1: GUI2 subscribe(widget, listener, eventType, code) prologue (FUN_140aa4240 in 1.0.6.7).
   g.subscribe = reinterpret_cast<SubscribeFn>(mem::FindUnique(

@@ -16,6 +16,7 @@ struct Member {
   uint64_t id = 0;
   std::string name;
   bool ready = false;
+  std::string status;  // joining phase reported by the client: JOINING, DOWNLOAD n%, LOADING, PLANNING, IN BATTLE
 };
 
 Role GetRole();
@@ -37,6 +38,8 @@ void OpenInviteDialog();
 void Join(uint64_t host);
 void Leave();
 void SendIntent(const std::string& intentLine);
+// Tells the host what this game is doing (sent only when it changes; old hosts ignore it).
+void SetMyStatus(const std::string& status);
 
 // ---- both ----
 void SetReady(bool ready);

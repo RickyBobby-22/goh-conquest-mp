@@ -72,6 +72,7 @@ int wmain(int argc, wchar_t** argv) {
   Check("  -> command channel", s6 ? mem::RelTarget(s6 + 4, 3, 7) : 0, 0x14b3520);
   Check("  -> eOperation vtbl", s6 ? mem::RelTarget(s6 + 0x13, 3, 7) : 0, 0x10517c8);
   Check("  -> eOperation::Init", s6 ? mem::RelTarget(s6 + 0x2f) : 0, 0xba23d0);
+  Check("View::SaveCampaign (SV1)", mem::FindUnique("48 89 5c 24 08 57 48 83 ec 50 48 8b f9 e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 8b c8 4c 8d 87 d8 01 00 00 45 33 c9 48 8d 54 24 20 e8"), 0x112400);
   Check("vtbl eOperation (RTTI)", mem::FindVtable(".?AVeOperation@Interface@@"), 0x10517c8);
   Check("View::StageSquad (S7)", mem::FindUnique("48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 30 48 8b f2 48 8b d9 48 8b ce 41 8b d0 41 8b f8 e8 ?? ?? ?? ?? 84 c0 75 ?? e8"), 0x112690);
   uintptr_t page = mem::FindVtable(".?AVeGUI_PageDynamicCampaign@GUI2@@");

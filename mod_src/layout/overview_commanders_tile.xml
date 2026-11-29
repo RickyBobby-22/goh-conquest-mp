@@ -32,12 +32,18 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<AvatarView id="goh_cmd_1_army" mode="button" avatarSize="medium" placement="left">
+												<PictureDialog id="goh_cmd_1_pic" zoomMode="fit" placement="left">
 													<MinSize x="40" y="40"/>
 													<MaxSize x="40" y="40"/>
-													<Insets right="10"/>
+													<Insets right="8"/>
+												</PictureDialog>
+												<FrameButton id="goh_cmd_1_army" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="8"/>
 													<Hint value="Show this army"/>
-												</AvatarView>
+													<Sound value="gui/misc_gui_select" />
+												</FrameButton>
 												<StaticText id="goh_cmd_1_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -52,12 +58,18 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<AvatarView id="goh_cmd_2_army" mode="button" avatarSize="medium" placement="left">
+												<PictureDialog id="goh_cmd_2_pic" zoomMode="fit" placement="left">
 													<MinSize x="40" y="40"/>
 													<MaxSize x="40" y="40"/>
-													<Insets right="10"/>
+													<Insets right="8"/>
+												</PictureDialog>
+												<FrameButton id="goh_cmd_2_army" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="8"/>
 													<Hint value="Show this army"/>
-												</AvatarView>
+													<Sound value="gui/misc_gui_select" />
+												</FrameButton>
 												<StaticText id="goh_cmd_2_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -72,12 +84,18 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<AvatarView id="goh_cmd_3_army" mode="button" avatarSize="medium" placement="left">
+												<PictureDialog id="goh_cmd_3_pic" zoomMode="fit" placement="left">
 													<MinSize x="40" y="40"/>
 													<MaxSize x="40" y="40"/>
-													<Insets right="10"/>
+													<Insets right="8"/>
+												</PictureDialog>
+												<FrameButton id="goh_cmd_3_army" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="8"/>
 													<Hint value="Show this army"/>
-												</AvatarView>
+													<Sound value="gui/misc_gui_select" />
+												</FrameButton>
 												<StaticText id="goh_cmd_3_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -92,12 +110,18 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<AvatarView id="goh_cmd_4_army" mode="button" avatarSize="medium" placement="left">
+												<PictureDialog id="goh_cmd_4_pic" zoomMode="fit" placement="left">
 													<MinSize x="40" y="40"/>
 													<MaxSize x="40" y="40"/>
-													<Insets right="10"/>
+													<Insets right="8"/>
+												</PictureDialog>
+												<FrameButton id="goh_cmd_4_army" placement="left">
+													<MinSize x="40" y="40"/>
+													<MaxSize x="40" y="40"/>
+													<Insets right="8"/>
 													<Hint value="Show this army"/>
-												</AvatarView>
+													<Sound value="gui/misc_gui_select" />
+												</FrameButton>
 												<StaticText id="goh_cmd_4_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
 												</StaticText>
@@ -113,7 +137,7 @@
 										</FlowPanel>
 										<FlowPanel direction="vertical" gap="3" placement="bottom">
 											<Children>
-												<StaticText><TextStyle value="e(shadow)f(anka)c(dcae65)s(16)"/><Text value="ACTIVITY"/></StaticText>
+												<StaticText><Text value="ACTIVITY"/><TextStyle value="e(shadow)f(anka)c(dcae65)s(16)"/></StaticText>
 												<StaticText id="goh_feed_1"><TextStyle value="e(shadow)f(anka)c(dbcdb8)s(16)"/></StaticText>
 												<StaticText id="goh_feed_2"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>
 												<StaticText id="goh_feed_3"><TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/></StaticText>

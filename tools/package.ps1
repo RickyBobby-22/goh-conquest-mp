@@ -36,4 +36,5 @@ try {
   }
 } finally { $z.Dispose() }
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+[IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")  # read by the installer's self-update
 "$zip`nSHA-256 $hash"

@@ -26,8 +26,9 @@
 | H→C | REJECT | reason | version mismatch / room full / not hosting |
 | H→C | WELCOME | your slot (0..3), campaign name, save size, save sha256, base intent count | accepted; the save follows |
 | H→C | SAVE | index, count, bytes | campaign save chunk (the base the host loaded) |
-| H→C | ROSTER | for each slot: steamid, name, ready | after any change |
+| H→C | ROSTER | for each slot: steamid, name, ready; then 4 status fields (0.15+, older clients ignore them) | after any change |
 | C→H | READY | 0/1 | ready toggle |
+| C→H | STATUS | JOINING (host-set at HELLO), DOWNLOAD 0/25/50/75%, LOADING, PLANNING, IN BATTLE | when it changes (0.15+; older hosts ignore it). READY/INTENT from an older client count as PLANNING |
 | C→H | INTENT | intent line (same format as intents.txt) | a client wants to buy/stage/sell/... |
 | H→C | APPLIED | seq, actor slot, intent line, result, state checksum | the host applied an action (its own or a client's) |
 | C→H | RESYNC | last good seq | the client's checksum didn't match |

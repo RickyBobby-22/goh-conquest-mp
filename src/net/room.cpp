@@ -1,5 +1,6 @@
 #include "net/room.h"
 
+#include <algorithm>
 #include <windows.h>
 
 #include <deque>
@@ -47,6 +48,8 @@ struct State {
   uint64_t rxBaseHash = 0;
   uint64_t lastSeq = 0;
   bool joining = false;
+  std::string sentStatus;  // last STATUS sent to the host
+  int sentPct = -1;
   // heartbeat (GetTickCount64): host = last message from each member, client = from the host
   uint64_t heard[kSlots] = {};
   uint64_t hostHeard = 0;
@@ -134,6 +137,12 @@ void ToHost(State& st, const std::string& m) {
   else ClientSend(m);
 }
 
+void SendStatus(State& st, const std::string& v) {
+  if (st.sentStatus == v) return;
+  st.sentStatus = v;
+  ToHost(st, Msg("STATUS", {v}));
+}
+
 std::string RosterMsg() {
   std::string fields;
   std::vector<std::string> f;
@@ -143,6 +152,7 @@ std::string RosterMsg() {
     f.push_back(m.name);
     f.push_back(m.ready ? "1" : "0");
   }
+  for (int i = 0; i < kSlots; ++i) f.push_back(s.slots[i].status);  // fields 12..15 (older clients ignore them)
   std::string out = "GOHC1 ROSTER";
   for (size_t i = 0; i < f.size(); ++i) {
     out += i ? kSep : ' ';
@@ -201,6 +211,7 @@ void HostHandle(uint64_t from, const Parsed& p) {
     m.id = from;
     m.name = F(p, 3).empty() ? steam::FriendName(from) : F(p, 3);
     m.ready = false;
+    m.status = "JOINING";
     s.heard[slot] = GetTickCount64();
     log::Writef("room: %s (%llu) joined as slot %d", m.name.c_str(), (unsigned long long)from, slot);
     SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
@@ -215,10 +226,26 @@ void HostHandle(uint64_t from, const Parsed& p) {
   Member& m = s.slots[slot];
   if (p.type == "READY") {
     m.ready = N(p, 0) != 0;
+    if (m.status != "IN BATTLE") m.status = "PLANNING";  // older clients never send STATUS
     BroadcastToClients(RosterMsg());
     if (feed) feed(m.name + (m.ready ? " is ready" : " is no longer ready"));
   } else if (p.type == "INTENT") {
+    if (m.status != "PLANNING") { m.status = "PLANNING"; BroadcastToClients(RosterMsg()); }
     if (applyRemoteIntent) applyRemoteIntent(slot, F(p, 0));
+  } else if (p.type == "STATUS") {
+    const std::string now = F(p, 0).substr(0, 24);
+    if (now == m.status) return;
+    auto phase = [](const std::string& x) { return x.substr(0, x.find(' ')); };
+    const bool newPhase = phase(now) != phase(m.status);
+    m.status = now;
+    BroadcastToClients(RosterMsg());
+    if (!newPhase) return;
+    log::Writef("room: %s is %s", m.name.c_str(), now.c_str());
+    if (!feed) return;
+    if (now.rfind("DOWNLOAD", 0) == 0) feed(m.name + " is downloading the campaign");
+    else if (now == "LOADING") feed(m.name + " is loading the campaign");
+    else if (now == "PLANNING") feed(m.name + " is on the prep screen");
+    else if (now == "IN BATTLE") feed(m.name + " is in the battle");
   } else if (p.type == "RESYNC") {
     log::Writef("room: %s asked for a resync", m.name.c_str());
     SendTo(from, Msg("WELCOME", {std::to_string(slot), s.campaign, std::to_string(s.base.size()),
@@ -253,11 +280,18 @@ void ClientHandle(State& st, const Parsed& p) {
     st.lastSeq = 0;
     st.hostHeard = GetTickCount64();
     log::Writef("%s: welcome, slot %d, campaign '%s', save %zu bytes", who, st.mySlot, st.campaign.c_str(), st.rxBaseSize);
+    st.sentPct = 0;
+    SendStatus(st, "DOWNLOAD 0%");
   } else if (p.type == "SAVE") {
     st.rxBase += p.payload;
+    if (st.rxBaseSize) {
+      const int pct = static_cast<int>(std::min<size_t>(st.rxBase.size() * 100 / st.rxBaseSize, 99)) / 25 * 25;
+      if (pct > st.sentPct) { st.sentPct = pct; SendStatus(st, "DOWNLOAD " + std::to_string(pct) + "%"); }
+    }
     if (st.rxBase.size() >= st.rxBaseSize) {
       const bool ok = Fnv(st.rxBase) == st.rxBaseHash && st.rxBase.size() == st.rxBaseSize;
       log::Writef("%s: save received (%zu bytes, hash %s)", who, st.rxBase.size(), ok ? "ok" : "MISMATCH");
+      if (ok) SendStatus(st, "LOADING");
       if (ok && real && onBase) onBase(st.campaign, st.rxBase);
     }
   } else if (p.type == "APPLIED") {
@@ -280,6 +314,7 @@ void ClientHandle(State& st, const Parsed& p) {
       m.present = m.id != 0;
       m.name = F(p, i * 3 + 1);
       m.ready = F(p, i * 3 + 2) == "1";
+      m.status = F(p, 12 + i);
     }
     if (!real) {
       std::string r;
@@ -386,6 +421,10 @@ void Leave() {
 
 void SendIntent(const std::string& intentLine) {
   if (s.role == Role::Client) ClientSend(Msg("INTENT", {intentLine}));
+}
+
+void SetMyStatus(const std::string& status) {
+  if (s.role == Role::Client) SendStatus(s, status);
 }
 
 void SetReady(bool ready) {

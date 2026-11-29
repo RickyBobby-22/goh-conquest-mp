@@ -79,7 +79,7 @@ target_include_directories(goh_coop_setup PRIVATE src)
 target_compile_definitions(goh_coop_setup PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(goh_coop_setup PRIVATE /W4 /permissive- /utf-8)
 target_link_options(goh_coop_setup PRIVATE /ENTRY:wmainCRTStartup)
-target_link_libraries(goh_coop_setup PRIVATE miniz bcrypt shell32 ole32 advapi32)
+target_link_libraries(goh_coop_setup PRIVATE miniz bcrypt shell32 ole32 advapi32 winhttp)
 
 # Offline checks for the Conquest MP save handling (not shipped).
 add_executable(net_test tools/net_test/net_test.cpp src/net/mirror.cpp src/log.cpp)
