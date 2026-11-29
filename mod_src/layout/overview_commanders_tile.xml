@@ -32,17 +32,13 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<PictureDialog id="goh_cmd_1_pic" zoomMode="fit" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
-												</PictureDialog>
 												<FrameButton id="goh_cmd_1_army" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
+													<MinSize x="46" y="46"/>
+													<Insets right="10"/>
+													<Text value="I" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
+													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
 												<StaticText id="goh_cmd_1_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
@@ -58,17 +54,13 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<PictureDialog id="goh_cmd_2_pic" zoomMode="fit" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
-												</PictureDialog>
 												<FrameButton id="goh_cmd_2_army" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
+													<MinSize x="46" y="46"/>
+													<Insets right="10"/>
+													<Text value="II" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
+													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
 												<StaticText id="goh_cmd_2_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
@@ -84,17 +76,13 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<PictureDialog id="goh_cmd_3_pic" zoomMode="fit" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
-												</PictureDialog>
 												<FrameButton id="goh_cmd_3_army" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
+													<MinSize x="46" y="46"/>
+													<Insets right="10"/>
+													<Text value="III" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
+													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
 												<StaticText id="goh_cmd_3_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>
@@ -110,17 +98,13 @@
 												<DockPanel>
 													<MinSize x="296" y="54"/>
 											<Children>
-												<PictureDialog id="goh_cmd_4_pic" zoomMode="fit" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
-												</PictureDialog>
 												<FrameButton id="goh_cmd_4_army" placement="left">
-													<MinSize x="40" y="40"/>
-													<MaxSize x="40" y="40"/>
-													<Insets right="8"/>
+													<MinSize x="46" y="46"/>
+													<Insets right="10"/>
+													<Text value="IV" textFormat="f(pobeda)b+c(dcae65)s(26)"/>
 													<Hint value="Show this army"/>
 													<Sound value="gui/misc_gui_select" />
+													<Resource value="/interface/skin/game/button/window/small2" tileMode="single"/>
 												</FrameButton>
 												<StaticText id="goh_cmd_4_state" placement="right">
 													<TextStyle value="e(shadow)f(anka)c(9a8f80)s(16)"/>

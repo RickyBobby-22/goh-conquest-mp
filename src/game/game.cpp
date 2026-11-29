@@ -1640,6 +1640,8 @@ bool ResultMatters(IntentKind k) { return k == IntentKind::Stage || k == IntentK
 
 // Applies one intent on the given prep-page view through the game's own functions (logic thread).
 // Not recorded or forwarded (g_replaying). Returns false if it could not run (bad index/unit).
+void RefreshAfterResearch(uintptr_t view, const std::string& key);  // (army caps section)
+
 bool ApplyIntent(const Intent& it, uintptr_t view, uint64_t& r) {
   r = 0;
   // Squad intents address the squad by list position; ids differ per load/machine.
@@ -1677,6 +1679,7 @@ bool ApplyIntent(const Intent& it, uintptr_t view, uint64_t& r) {
       g.addResearch(view + off::kViewSaveInfo, &it.key);
       g.markResearched(g.researchGetter(), &it.key);
       r = 1;
+      RefreshAfterResearch(view, it.key);
       return true;
     }
   }
@@ -1841,6 +1844,40 @@ void ForEachMapEntry(uintptr_t headField, F f) {
     stack.pop_back();
     f(n + 0x20, ReadOr<uintptr_t>(n + 0x40, 0));  // key std::string, mapped value
     n = ReadOr<uintptr_t>(n + 0x10, 0);  // right
+  }
+}
+
+// A research applied from the network (host replaying a friend's, or a mirror replaying the
+// host's) skips the UI updates the tree's own node handler does. Do them here:
+//  - research tree (if built): the node's state = researched (icon+0x2e8 = 1, then its vt+0x1d0
+//    redraw, as FUN_1400e1a50 does), then the tree's state refresh (vt[20], FUN_1400e1ae0);
+//  - recruit list: the view's own "tab clicked" event (8) rebuilds the open tab's unit list,
+//    which is where research-locked units become buyable.
+bool g_researchRefresh = false;  // untested in game: "researchrefresh 1" turns it on
+void RefreshAfterResearch(uintptr_t view, const std::string& key) {
+  if (!g_researchRefresh) return;
+  using VoidFn = void(__fastcall*)(uintptr_t);
+  uintptr_t tree = g_researchTree;
+  if (tree && mem::ClassNameOf(tree).find("eGUI_CampaignResearchTree") != std::string::npos) {
+    int marked = 0;
+    ForEachMapEntry(tree + 0x1d8, [&](uintptr_t keyStr, uintptr_t icon) {
+      std::string k;
+      if (!icon || !mem::ReadStdString(keyStr, k, 128) || k != key) return;
+      int& state = *reinterpret_cast<int*>(icon + 0x2e8);
+      if (state != 1 && state != 4) {
+        state = 1;
+        if (auto fn = reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(icon, 0) + 0x1d0, 0))) fn(icon);
+      }
+      ++marked;
+    });
+    if (auto fn = reinterpret_cast<VoidFn>(ReadOr<uintptr_t>(ReadOr<uintptr_t>(tree, 0) + 20 * 8, 0))) fn(tree);
+    log::Writef("research: tree refreshed for %s (%d node)", key.c_str(), marked);
+  }
+  if (view && g_origViewEvent) {
+    alignas(16) unsigned char ev[0x40] = {};
+    *reinterpret_cast<int*>(ev + 8) = 8;  // "tab changed": re-lists the current tab's units
+    g_origViewEvent(view, reinterpret_cast<uintptr_t>(ev));
+    log::Writef("research: recruit list refreshed for %s", key.c_str());
   }
 }
 
@@ -2155,6 +2192,7 @@ void TestChannel() {
     else if (cmd == "openmirror") log::Writef("cmd: open mirror -> %d", OpenMirrorCampaign() ? 1 : 0);
     else if (cmd == "invite") room::OpenInviteDialog();
     else if (cmd == "leave") Navigate("page_main", 0x2005);  // close the Conquest page like the mirror reload does
+    else if (cmd.rfind("researchrefresh ", 0) == 0) { g_researchRefresh = cmd[16] == '1'; log::Writef("cmd: research refresh %d", g_researchRefresh ? 1 : 0); }
     else if (cmd.rfind("dbgoff ", 0) == 0) { g_dbgOff = std::atoi(cmd.c_str() + 7); log::Writef("cmd: dbgoff %d", g_dbgOff); }
     else if (cmd.rfind("join ", 0) == 0) room::Join(std::strtoull(cmd.c_str() + 5, nullptr, 10));
     else if (cmd == "leave") room::Leave();
